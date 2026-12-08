@@ -13,7 +13,7 @@ struct Row {UINT command;std::wstring label,detail;bool enabled=true;std::option
 using Page=std::vector<Row>;
 inline std::vector<Page> pages;
 inline HWND window=nullptr,host=nullptr;
-inline HFONT font=nullptr,heading=nullptr,small=nullptr,brand=nullptr;
+inline HFONT font=nullptr,heading=nullptr,detailFont=nullptr,brand=nullptr;
 inline int selected=0,scroll=0,scrollMax=0;
 inline constexpr int first=1000,maxRows=7,navId=900,categoryCount=7;
 inline constexpr UINT_PTR pageTimer=72;
@@ -31,8 +31,8 @@ inline void Layout(){
     const UINT next=GetDpiForWindow(window);
     if(!font||next!=dpi){
         dpi=next?next:96;
-        HFONT a=font,b=heading,c=small,d=brand;
-        font=Font(14,FW_NORMAL);heading=Font(27,FW_SEMIBOLD);small=Font(12,FW_NORMAL);brand=Font(20,FW_SEMIBOLD);
+        HFONT a=font,b=heading,c=detailFont,d=brand;
+        font=Font(14,FW_NORMAL);heading=Font(27,FW_SEMIBOLD);detailFont=Font(12,FW_NORMAL);brand=Font(20,FW_SEMIBOLD);
         for(auto child:buttons)if(child)SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(font),FALSE);
         for(auto child:nav)if(child)SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(font),FALSE);
         if(a)DeleteObject(a);if(b)DeleteObject(b);if(c)DeleteObject(c);if(d)DeleteObject(d);
@@ -144,7 +144,7 @@ inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
             const auto secondary=controls::Mix(fill,p.muted,.65f+.35f*phase);
             const int reserve=D(row.checked?68:34);
             controls::Text(dc,row.label,RECT{r.left+D(16)+slide,r.top+D(8),r.right-reserve,r.top+D(30)},font,primary,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
-            controls::Text(dc,row.detail,RECT{r.left+D(16)+slide,r.top+D(31),r.right-reserve,r.bottom-D(7)},small,secondary,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+            controls::Text(dc,row.detail,RECT{r.left+D(16)+slide,r.top+D(31),r.right-reserve,r.bottom-D(7)},detailFont,secondary,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
             if(row.checked)controls::Toggle(dc,RECT{r.right-D(58),r.top+D(19),r.right-D(16),r.top+D(41)},*row.checked,dpi,controls::SwitchProgress(item->hwndItem,*row.checked));
             else if(!disabled){
                 HPEN pen=CreatePen(PS_SOLID,std::max(1,D(1)),p.muted);
@@ -185,8 +185,8 @@ inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     case WM_CLOSE:DestroyWindow(hwnd);return 0;
     case WM_DESTROY:
         StopPage();
-        for(auto h:{font,heading,small,brand})if(h)DeleteObject(h);
-        font=heading=small=brand=nullptr;window=nullptr;
+        for(auto h:{font,heading,detailFont,brand})if(h)DeleteObject(h);
+        font=heading=detailFont=brand=nullptr;window=nullptr;
         for(auto& h:buttons)h=nullptr;for(auto& h:nav)h=nullptr;return 0;
     }
     return DefWindowProcW(hwnd,msg,w,l);
