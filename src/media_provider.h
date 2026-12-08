@@ -117,6 +117,7 @@ class MediaProvider {
             MediaState base;
             std::wstring artworkKey;
             std::shared_ptr<const std::vector<uint8_t>> cachedArt;
+            bool artworkAttempted=false;
             while (true) {
                 bool dirty;
                 std::wstring preferred;
@@ -124,7 +125,7 @@ class MediaProvider {
                 {
                     std::unique_lock lock(signal->mutex);
                     if (base.title.empty()) signal->cv.wait(lock,[&]{return signal->dirty || signal->stop || !signal->commands.empty();});
-                    else signal->cv.wait_for(lock,std::chrono::milliseconds(base.playing && local.HasLines() ? 250 : 750),[&]{return signal->dirty || signal->stop || !signal->commands.empty();});
+                    else signal->cv.wait_for(lock,std::chrono::milliseconds(base.playing ? (local.HasLines() ? 250 : 750) : 2000),[&]{return signal->dirty || signal->stop || !signal->commands.empty();});
                     if (signal->stop) break;
                     dirty=signal->dirty; signal->dirty=false; commands.swap(signal->commands); preferred=signal->preferredApp;
                 }
@@ -166,8 +167,12 @@ class MediaProvider {
                                 }
                                 if (action==MediaAction::previous && controls.IsPreviousEnabled()) bound.TrySkipPreviousAsync().get();
                                 if (action==MediaAction::next && controls.IsNextEnabled()) bound.TrySkipNextAsync().get();
-                                if (action==MediaAction::seek && controls.IsPlaybackPositionEnabled() && base.timelineValid)
-                                    bound.TryChangePlaybackPositionAsync(base.startTicks+std::clamp(command.ms,0LL,base.durationMs)*10000).get();
+                                if (action==MediaAction::seek && controls.IsPlaybackPositionEnabled() && base.timelineValid) {
+                                    // Recheck track metadata before applying a queued seek.
+                                    const auto currentProps=bound.TryGetMediaPropertiesAsync().get();
+                                    if(currentProps && currentProps.Title()==winrt::hstring(base.title) && currentProps.Artist()==winrt::hstring(base.artist))
+                                        bound.TryChangePlaybackPositionAsync(base.startTicks+std::clamp(command.ms,0LL,base.durationMs)*10000).get();
+                                }
                             }
                             auto props=bound.TryGetMediaPropertiesAsync().get();
                             auto info=bound.GetPlaybackInfo();
@@ -175,8 +180,9 @@ class MediaProvider {
                             base.app=bound.SourceAppUserModelId().c_str();
                             base.title=props.Title().c_str(); base.artist=props.Artist().c_str();
                             auto key=base.app+L"\n"+base.title+L"\n"+base.artist+L"\n"+std::wstring(props.AlbumTitle().c_str());
-                            if (key!=artworkKey) { artworkKey=key; cachedArt.reset(); }
-                            if (!cachedArt) {
+                            if (key!=artworkKey) { artworkKey=key; cachedArt.reset();artworkAttempted=false; }
+                            if (!artworkAttempted) {
+                                artworkAttempted=true;
                                 try {
                                     auto thumbnail=props.Thumbnail();
                                     if (thumbnail) {
@@ -219,7 +225,7 @@ class MediaProvider {
                                     base.timelineValid=true;
                                 }
                             }
-                        } else { base={}; cachedArt.reset(); artworkKey.clear(); }
+                        } else { base={}; cachedArt.reset(); artworkKey.clear();artworkAttempted=false; }
                         base.players=std::move(players); base.selectedApp=preferred;
                     }
                     auto display=base; ReadBridge(display,path);
