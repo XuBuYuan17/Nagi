@@ -24,3 +24,14 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 14
+      - name: Package notification identity test (unsigned)
+        shell: pwsh
+        run: ./scripts/package-notification-test.ps1 -ExePath ./dist/Nagi-windows-x64.exe -OutputDirectory ./notification-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nagi-notification-test-UNSIGNED
+          path: |
+            notification-dist/*.msix
+            notification-dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
