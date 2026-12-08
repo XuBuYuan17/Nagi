@@ -20,6 +20,7 @@
 #include "background.h"
 #include "brightness_control.h"
 #include "notification_provider.h"
+#include "bluetooth_provider.h"
 #include <wtsapi32.h>
 
 using Microsoft::WRL::ComPtr;
@@ -35,6 +36,8 @@ static void ResetTarget() { artworkBitmap.Reset(); artworkSource.reset(); brush.
 static nagi::AudioProvider audio;
 static nagi::BrightnessControl brightnessControl;
 static nagi::NotificationProvider notifications;
+static nagi::BluetoothProvider bluetooth;
+static bool bluetoothHints=false,internalBrightnessRequest=false;
 enum class Overlay { none, volume, power, brightness, activity, notification };
 static Overlay overlay=Overlay::none;
 static bool notificationEnabled=false, notificationPreview=false, sessionLocked=false, sessionEvents=false;
@@ -82,7 +85,7 @@ static bool reduceMotion=false;
 static ComPtr<IDWriteTextFormat> lyricFormat;
 constexpr UINT trayMessage = WM_APP + 3;
 constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3, pauseTimer = 4, resizeTimer=5;
-constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, lockId=23, usbId=24, soundSettingsId=25, brightnessUpId=26, brightnessDownId=27, displaySettingsId=28, bluetoothSettingsId=29, outputsId=31, notificationId=32, previewId=33, notificationSettingsId=34, notificationDemoId=35, systemAudioId=36, mirrorAudioId=37, openPanelId=38, settingsId=39, widthId=40, marginId=41, fontId=42, motionId=43, playerBaseId = 200;
+constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, lockId=23, usbId=24, soundSettingsId=25, brightnessUpId=26, brightnessDownId=27, displaySettingsId=28, bluetoothSettingsId=29, outputsId=31, notificationId=32, previewId=33, notificationSettingsId=34, notificationDemoId=35, systemAudioId=36, mirrorAudioId=37, openPanelId=38, settingsId=39, widthId=40, marginId=41, fontId=42, motionId=43, bluetoothHintsId=44, bluetoothListId=45, internalUpId=46, internalDownId=47, playerBaseId = 200;
 constexpr int upKey = 101, downKey = 102, muteKey = 103, panelKey=104;
 
 static std::filesystem::path SettingsPath() {
@@ -119,6 +122,7 @@ static void LoadSettings() {
     bottomAnchor=ReadSetting(L"bottom_anchor",false);
     primaryMonitor=ReadSetting(L"primary_monitor",false);
     lockHints=ReadSetting(L"lock_key_hints",false);usbHints=ReadSetting(L"usb_hints",false);
+    bluetoothHints=ReadSetting(L"bluetooth_hints",false);
     notificationEnabled=ReadSetting(L"notifications",false);notificationPreview=ReadSetting(L"notification_preview",false);
     const auto path=SettingsPath();
     wchar_t app[1024]{};
@@ -675,7 +679,7 @@ static void NotificationResult(HWND hwnd,nagi::NotificationProvider::Result resu
 }
 static void ShowDiagnostics(HWND hwnd) {
     const auto yes=[](bool v){return v?L"是":L"否";};
-    std::wstring report=L"Nagi v0.15.0\n\n";
+    std::wstring report=L"Nagi v0.16.0\n\n";
     report+=L"托盘已注册：";report+=yes(trayReady);
     report+=L"\n媒体会话可用：";report+=yes(!music.title.empty());
     report+=L"\n音频端点可用：";report+=yes(audio.Read(volume,muted));
@@ -689,6 +693,7 @@ static void ShowDiagnostics(HWND hwnd) {
     report+=L"\nDPI: "+std::to_wstring(GetDpiForWindow(hwnd));
     report+=L"\n锁定键事件已注册：";report+=yes(rawRegistered);
     report+=L"\nUSB 事件已注册：";report+=yes(usbNotify!=nullptr);
+    report+=L"\n蓝牙监听可用：";report+=yes(bluetooth.Active());
     report+=L"\n应用包身份可用：";report+=yes(nagi::NotificationProvider::HasIdentity());
     report+=L"\n通知监听已启用：";report+=yes(notifications.Active());
     report+=L"\n会话隐私事件已注册：";report+=yes(sessionEvents);
@@ -720,9 +725,9 @@ static void UpdateSettings(bool force=false) {
         {toggle(startupId,L"开机启动",startupEnabled,L"登录 Windows 后运行"),toggle(shortcutId,L"全局快捷键",panelShortcut,L"Ctrl+Alt+N 打开管理面板"),{pauseId,paused?L"恢复展示":L"暂停展示",L"后台继续运行"},{pause30Id,L"暂停 30 分钟",L"到期自动恢复"}},
         {toggle(musicSettingId,L"音乐与歌词",showMusicEnabled,L"显示当前音乐及可用歌词"),toggle(ztBridgeId,L"哲听联动",ZTEnabled(),L"需要哲听发布端支持"),{autoPlayerId,L"自动选择播放器",L"优先已联动的哲听"},{lyricsId,L"打开歌词目录",L"本地 LRC 回退"}},
         {toggle(fullscreenId,L"全屏避让",avoidFullscreen,L"全屏应用出现时隐藏浮窗"),toggle(bottomSettingId,L"底部显示",bottomAnchor,L"关闭时使用工作区顶部"),toggle(primarySettingId,L"固定主显示器",primaryMonitor,L"关闭时使用当前浮窗或鼠标所在屏幕"),{widthId,L"音乐岛宽度 · "+std::to_wstring(islandWidth)+L" DIP",L"点击切换宽度预设"},{marginId,L"边缘间距 · "+std::to_wstring(islandMargin)+L" DIP",L"点击切换间距预设"},{fontId,L"歌词字号 · "+std::to_wstring(lyricSize)+L" DIP",L"点击切换字号预设"},toggle(motionId,L"减少动画",reduceMotion,L"额外关闭 Nagi 动画，仍遵循系统辅助功能")},
-        {toggle(audioSettingId,L"自动音量提示",showAudioEnabled,L"关闭后保留 Windows 原生行为"),toggle(powerSettingId,L"电源提示",showPowerEnabled,L"电源与低电量变化"),toggle(brightnessSettingId,L"亮度提示",showBrightnessEnabled,L"依赖系统亮度事件"),toggle(lockId,L"锁定键提示",lockHints,L"实验性按键事件"),toggle(usbId,L"USB 插拔提示",usbHints,L"仅显示连接状态"),{outputsId,L"查看音频输出设备",L"在 Windows 设置中切换设备"},{soundSettingsId,L"打开声音设置",L"Windows 原生设置"}},
+        {toggle(audioSettingId,L"自动音量提示",showAudioEnabled,L"关闭后保留 Windows 原生行为"),toggle(powerSettingId,L"电源提示",showPowerEnabled,L"电源与低电量变化"),toggle(brightnessSettingId,L"亮度提示",showBrightnessEnabled,L"依赖系统亮度事件"),toggle(lockId,L"锁定键提示",lockHints,L"实验性按键事件"),toggle(usbId,L"USB 插拔提示",usbHints,L"仅显示连接状态"),{outputsId,L"查看音频输出设备",L"在 Windows 设置中切换设备"},toggle(bluetoothHintsId,L"蓝牙连接提示",bluetoothHints,L"仅监听配对设备的已知连接状态")},
         {toggle(notificationId,L"通知镜像",notifications.Active(),L"需要包身份与 Windows 授权"),toggle(previewId,L"通知正文",notificationPreview&&sessionEvents,L"可能包含敏感内容，默认关闭"),{notificationDemoId,L"预览通知样式",L"仅显示示例消息"},{notificationSettingsId,L"Windows 通知设置",L"管理系统通知权限"}},
-        {{diagnosticsId,L"运行诊断",L"仅显示本地运行状态"},{displaySettingsId,L"Windows 显示设置",L"管理显示器与内屏亮度"},{bluetoothSettingsId,L"Windows 蓝牙设置",L"管理蓝牙设备"},{0,L"Nagi · 凪  v0.15.0",L"安静存在，恰时响应。",false}}
+        {{diagnosticsId,L"运行诊断",L"仅显示本地运行状态"},{displaySettingsId,L"Windows 显示设置",L"管理显示器与内屏亮度"},{bluetoothSettingsId,L"Windows 蓝牙设置",L"管理蓝牙设备"},{bluetoothListId,L"查看蓝牙连接",L"已连接的配对设备"},{internalUpId,L"内屏亮度 +10%",L"仅单一活动 WMI 屏幕"},{internalDownId,L"内屏亮度 -10%",L"仅单一活动 WMI 屏幕"},{0,L"Nagi · 凪  v0.16.0",L"安静存在，恰时响应。",false}}
     });
 }
 static void OpenSettings(HWND hwnd){
@@ -769,12 +774,27 @@ static void ExecuteCommand(HWND hwnd,UINT command) {
         break;
     case soundSettingsId: OpenSystemSettings(hwnd,L"ms-settings:sound");break;
     case bluetoothSettingsId: OpenSystemSettings(hwnd,L"ms-settings:bluetooth");break;
+    case bluetoothHintsId:
+        if(bluetoothHints){bluetooth.Stop();bluetoothHints=false;}
+        else {bluetoothHints=bluetooth.Start(hwnd);if(!bluetoothHints)MessageBoxW(hwnd,L"蓝牙设备监听不可用。",L"Nagi",MB_OK|MB_ICONINFORMATION);}
+        SaveSetting(hwnd,L"bluetooth_hints",bluetoothHints);break;
+    case bluetoothListId:{
+        std::wstring list;
+        if(!bluetooth.Active())list=L"请先开启蓝牙连接提示。";
+        else {for(const auto& name:bluetooth.Connected())list+=name+L"\n";if(list.empty())list=L"暂未检测到已连接的配对设备。";}
+        MessageBoxW(hwnd,list.c_str(),L"Nagi · 蓝牙设备",MB_OK|MB_ICONINFORMATION);break;
+    }
+    case internalUpId: case internalDownId:
+        if(brightnessControl.Start(hwnd,nullptr,command==internalUpId?1:-1,true))internalBrightnessRequest=true;
+        else MessageBoxW(hwnd,L"亮度调节正忙或不可用。",L"Nagi",MB_OK|MB_ICONINFORMATION);
+        break;
     case displaySettingsId: OpenSystemSettings(hwnd,L"ms-settings:display");break;
     case outputsId: ShowOutputs(hwnd);break;
     case brightnessUpId: case brightnessDownId: {
         POINT p{};GetCursorPos(&p);
         HMONITOR monitor=primaryMonitor?MonitorFromPoint(POINT{0,0},MONITOR_DEFAULTTOPRIMARY):MonitorFromPoint(p,MONITOR_DEFAULTTONEAREST);
-        if(!brightnessControl.Start(hwnd,monitor,command==brightnessUpId?1:-1))
+        if(brightnessControl.Start(hwnd,monitor,command==brightnessUpId?1:-1))internalBrightnessRequest=false;
+        else
             MessageBoxW(hwnd,L"亮度调节正忙或不可用。",L"Nagi",MB_OK|MB_ICONINFORMATION);
         break;
     }
@@ -835,9 +855,13 @@ static void Menu(HWND hwnd) {
         AppendMenuW(devices,MF_STRING,outputsId,L"查看音频输出设备");
         AppendMenuW(devices,MF_STRING,soundSettingsId,L"Windows 声音设置");
         AppendMenuW(devices,MF_STRING,bluetoothSettingsId,L"Windows 蓝牙设置");
+        AppendMenuW(devices,MF_STRING|(bluetoothHints?MF_CHECKED:MF_UNCHECKED),bluetoothHintsId,L"蓝牙连接提示");
+        AppendMenuW(devices,MF_STRING,bluetoothListId,L"查看已连接蓝牙设备");
         AppendMenuW(devices,MF_SEPARATOR,0,nullptr);
         AppendMenuW(devices,MF_STRING|(brightnessControl.Busy()?MF_GRAYED:MF_ENABLED),brightnessUpId,L"显示器亮度 +10%（DDC/CI）");
         AppendMenuW(devices,MF_STRING|(brightnessControl.Busy()?MF_GRAYED:MF_ENABLED),brightnessDownId,L"显示器亮度 -10%（DDC/CI）");
+        AppendMenuW(devices,MF_STRING|(brightnessControl.Busy()?MF_GRAYED:MF_ENABLED),internalUpId,L"内置屏幕亮度 +10%（WMI）");
+        AppendMenuW(devices,MF_STRING|(brightnessControl.Busy()?MF_GRAYED:MF_ENABLED),internalDownId,L"内置屏幕亮度 -10%（WMI）");
         AppendMenuW(devices,MF_STRING,displaySettingsId,L"Windows 显示设置");
         if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(devices),L"设备与显示"))DestroyMenu(devices);
     }
@@ -978,12 +1002,17 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
             ShowWindow(hwnd,SW_HIDE);nagi::tray::Hide();if(nagi::settings_ui::window)ShowWindow(nagi::settings_ui::window,SW_HIDE);
         } else if(w==WTS_SESSION_UNLOCK){sessionLocked=false;ShowMusic(hwnd);}
         return 0;
+    case nagi::bluetooth_changed:{
+        if(!bluetooth.Active()){bluetoothHints=false;bluetooth.Stop();UpdateSettings();return 0;}
+        auto message=bluetooth.Take();if(!message.empty()&&bluetoothHints)ShowActivity(hwnd,message);
+        return 0;
+    }
     case nagi::brightness_result:
         brightnessControl.Complete();
         if(w) {
             brightness=static_cast<DWORD>(l);brightnessKnown=true;
             if(!paused&&!sessionLocked){SetOverlay(Overlay::brightness);PresentOverlay(hwnd,2200);}
-        } else if(!paused)MessageBoxW(hwnd,L"此显示器不支持可用的 DDC/CI 亮度控制，请使用 Windows 显示设置。",L"Nagi",MB_OK|MB_ICONINFORMATION);
+        } else if(!paused)MessageBoxW(hwnd,internalBrightnessRequest?L"未找到唯一可调的内置屏幕，或 WMI 控制不可用。请使用 Windows 显示设置。":L"此显示器不支持可用的 DDC/CI 亮度控制，请使用 Windows 显示设置。",L"Nagi",MB_OK|MB_ICONINFORMATION);
         return 0;
     case WM_INPUT:
         OnRawInput(hwnd,reinterpret_cast<HRAWINPUT>(l));
@@ -1141,7 +1170,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         KillTimer(hwnd,pauseTimer);UnregisterHotKey(hwnd,panelKey);
         if(rawRegistered)ConfigureLockHints(hwnd,false);
         if(usbNotify)ConfigureUsbHints(hwnd,false);
-        brightnessControl.Stop();
+        bluetooth.Stop();brightnessControl.Stop();
         if (brightnessNotify) UnregisterPowerSettingNotification(brightnessNotify);
         CancelOverlayTimer(hwnd); ProgressTimer(hwnd,false); DesktopTimer(hwnd,false); DisableHotkeys(hwnd); media.Stop(); audio.Stop(); Tray(hwnd,false);
         PostQuitMessage(0); return 0;
@@ -1183,6 +1212,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
     audio.Start(hwnd);audioName=audio.DefaultName();
     if(lockHints && !ConfigureLockHints(hwnd,true))lockHints=false;
     if(usbHints && !ConfigureUsbHints(hwnd,true))usbHints=false;
+    if(bluetoothHints && !bluetooth.Start(hwnd))bluetoothHints=false;
     media.Select(selectedPlayer); media.Start(hwnd); Tray(hwnd,true);
     if(ReadSetting(L"panel_shortcut",false))SetPanelShortcut(hwnd,true,false);
     if (!trayReady) ShowFlyout(hwnd);
