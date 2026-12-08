@@ -25,3 +25,5 @@
 ## Integration priority
 
 - ZTMusic is the first and primary music integration. Reuse its own lyrics, offset, and known queue. Do not implement independent online lyric matching in Nagi core. Keep external integrations optional; do not build a plugin marketplace or generic plugin runtime before the ZTMusic experience is validated.
+
+- Scope boundary: do not modify ZTMusic or other external repositories without explicit owner authorization. Keep existing ZTMusic PR untouched unless authorized. Nagi development may continue independently using the documented bridge.
