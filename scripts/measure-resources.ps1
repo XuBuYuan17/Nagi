@@ -1,6 +1,6 @@
-param([ValidateRange(5,120)][int]$Seconds=30)
+param([ValidateRange(5,120)][int]$Seconds=30,[int]$ProcessId=0)
 $ErrorActionPreference='Stop'
-$p = @(Get-Process -Name Nagi -ErrorAction Stop)
+$p = if ($ProcessId) { @(Get-Process -Id $ProcessId -ErrorAction Stop) } else { @(Get-Process -Name Nagi,Nagi-windows-x64 -ErrorAction SilentlyContinue) }
 if ($p.Count -ne 1) { throw 'Run exactly one Nagi process before measuring.' }
 $id = $p[0].Id
 $start = Get-Process -Id $id
