@@ -21,3 +21,7 @@
 - Prioritize working end-to-end feature breadth over premature abstraction, exhaustive compatibility matrices, or speculative refactors. Small practical tests and passing cloud CI remain mandatory.
 - Keep additions reversible; document limitations and technical debt in the same PR. Do not introduce unsafe persistent system changes, fake media data, or hidden network access.
 - Once feature coverage is established, consolidate overlapping logic, remove redundant code, and perform compatibility, performance and desktop acceptance before promotion to main.
+
+## Integration priority
+
+- ZTMusic is the first and primary music integration. Reuse its own lyrics, offset, and known queue. Do not implement independent online lyric matching in Nagi core. Keep external integrations optional; do not build a plugin marketplace or generic plugin runtime before the ZTMusic experience is validated.
