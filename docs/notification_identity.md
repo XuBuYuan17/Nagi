@@ -61,3 +61,14 @@ owner approves a distribution decision.
 - https://learn.microsoft.com/en-us/windows/apps/develop/notifications/app-notifications/notification-listener
 - https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-uap3-capability
 - https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/grant-identity-to-nonpackaged-apps
+
+## v0.16 云端 MSIX 产物
+
+Test packages 额外生成独立 artifact `Nagi-notification-test-UNSIGNED`，
+由 MakeAppx 从当前版本 EXE 生成完整测试 MSIX，带 SHA256 校验文件。
+未签名的 MSIX 不是正式可安装发行包。正常三种 x64 产物不变。
+可以在有合法签名证书的开发环境中，用 Windows SDK SignTool 对该测试包签名；
+证书主题必须匹配测试清单中的 CN=NagiDev，且目标机器应已通过合法途径信任证书。
+不要绕过签名或系统策略。安装和卸载由用户明确发起，未自动执行。
+生产 sparse identity 仍需正式证书、匹配 EXE 清单、安装器集成与真实权限验收。
+通知过滤仅保存一个明确选择的应用 AUMID，不保存消息正文或历史。
