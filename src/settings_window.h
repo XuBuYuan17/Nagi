@@ -14,7 +14,7 @@ inline HWND window=nullptr,host=nullptr,nav=nullptr,title=nullptr;
 inline HFONT font=nullptr,heading=nullptr;
 inline HBRUSH background=nullptr;
 inline int selected=0;
-inline constexpr int first=1000,maxRows=9,navId=900;
+inline constexpr int first=1000,maxRows=7,navId=900;
 inline HWND buttons[maxRows]{},details[maxRows]{};
 inline int D(int x){return MulDiv(x,window?GetDpiForWindow(window):96,96);}
 inline constexpr const wchar_t* categories[]={L"常规",L"音乐与歌词",L"桌面与外观",L"系统活动",L"通知与隐私",L"关于与诊断"};
@@ -74,7 +74,7 @@ inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         for(auto category:categories)SendMessageW(nav,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(category));
         SendMessageW(nav,LB_SETCURSEL,selected,0);
         for(int i=0;i<maxRows;++i){
-            buttons[i]=make(L"BUTTON",L"",WS_TABSTOP|BS_PUSHBUTTON|BS_LEFT,first+i);
+            buttons[i]=make(L"BUTTON",L"",WS_TABSTOP|BS_OWNERDRAW,first+i);
             details[i]=make(L"STATIC",L"",SS_ENDELLIPSIS,first+maxRows+i);
         }
         Theme();Layout();Populate();return 0;
@@ -87,6 +87,25 @@ inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
             if(index<page.size()&&page[index].enabled)PostMessageW(host,commandMessage,page[index].command,0);
         }
         return 0;
+    }
+    case WM_DRAWITEM:{
+        const auto* item=reinterpret_cast<const DRAWITEMSTRUCT*>(l);
+        if(!item||item->CtlType!=ODT_BUTTON)return FALSE;
+        const auto& p=visual::palette;
+        HBRUSH fill=CreateSolidBrush((item->itemState&ODS_SELECTED)?p.track:p.tile);
+        HPEN pen=CreatePen(PS_SOLID,1,p.border);
+        auto oldBrush=SelectObject(item->hDC,fill);auto oldPen=SelectObject(item->hDC,pen);
+        const RECT r=item->rcItem;
+        RoundRect(item->hDC,r.left,r.top,r.right,r.bottom,D(8),D(8));
+        SelectObject(item->hDC,oldPen);SelectObject(item->hDC,oldBrush);DeleteObject(pen);DeleteObject(fill);
+        wchar_t label[512]{};GetWindowTextW(item->hwndItem,label,512);
+        RECT text=r;text.left+=D(12);text.right-=D(10);
+        auto oldFont=SelectObject(item->hDC,font);SetBkMode(item->hDC,TRANSPARENT);
+        SetTextColor(item->hDC,(item->itemState&ODS_DISABLED)?p.muted:p.fg);
+        DrawTextW(item->hDC,label,-1,&text,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+        SelectObject(item->hDC,oldFont);
+        if(item->itemState&ODS_FOCUS){RECT focus=r;InflateRect(&focus,-D(3),-D(3));DrawFocusRect(item->hDC,&focus);}
+        return TRUE;
     }
     case WM_CTLCOLORSTATIC:case WM_CTLCOLORLISTBOX:{
         auto dc=reinterpret_cast<HDC>(w);SetTextColor(dc,visual::palette.fg);SetBkColor(dc,visual::palette.bg);
@@ -111,7 +130,7 @@ inline void Open(HWND owner){
     if(!window){
         WNDCLASSW wc{};wc.lpfnWndProc=Proc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"NagiSettings";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
         RegisterClassW(&wc);
-        RECT r{0,0,640,550};
+        RECT r{0,0,640,440};
         const DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
         const UINT dpi=GetDpiForWindow(owner);
         r.right=MulDiv(r.right,dpi,96);r.bottom=MulDiv(r.bottom,dpi,96);
