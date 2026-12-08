@@ -83,11 +83,11 @@ static bool animateResize=false;
 static float seekFraction=0;
 static std::wstring seekTrack;
 static int islandWidth=340,islandMargin=10,lyricSize=13;
-static bool reduceMotion=false;
+static bool reduceMotion=false, acrylicEnabled=false, acrylicActive=false;
 static ComPtr<IDWriteTextFormat> lyricFormat;
 constexpr UINT trayMessage = WM_APP + 3;
 constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3, pauseTimer = 4, resizeTimer=5;
-constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, lockId=23, usbId=24, soundSettingsId=25, brightnessUpId=26, brightnessDownId=27, displaySettingsId=28, bluetoothSettingsId=29, outputsId=31, notificationId=32, previewId=33, notificationSettingsId=34, notificationDemoId=35, systemAudioId=36, mirrorAudioId=37, openPanelId=38, settingsId=39, widthId=40, marginId=41, fontId=42, motionId=43, bluetoothHintsId=44, bluetoothListId=45, internalUpId=46, internalDownId=47, excludeAppId=48, clearFilterId=49, languageId=50, playerBaseId = 200;
+constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, lockId=23, usbId=24, soundSettingsId=25, brightnessUpId=26, brightnessDownId=27, displaySettingsId=28, bluetoothSettingsId=29, outputsId=31, notificationId=32, previewId=33, notificationSettingsId=34, notificationDemoId=35, systemAudioId=36, mirrorAudioId=37, openPanelId=38, settingsId=39, widthId=40, marginId=41, fontId=42, motionId=43, bluetoothHintsId=44, bluetoothListId=45, internalUpId=46, internalDownId=47, excludeAppId=48, clearFilterId=49, languageId=50, acrylicId=51, playerBaseId = 200;
 constexpr int upKey = 101, downKey = 102, muteKey = 103, panelKey=104;
 
 static std::filesystem::path SettingsPath() {
@@ -148,6 +148,7 @@ static void LoadSettings() {
         lyricSize=std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Nagi",L"lyric_size",13,path.c_str())),12,17);
     }
     reduceMotion=ReadSetting(L"reduce_motion",false);
+    acrylicEnabled=ReadSetting(L"acrylic",false);
 }
 static bool LightTheme() { return nagi::visual::palette.light; }
 static D2D1_COLOR_F Color(COLORREF c) {
@@ -182,7 +183,31 @@ static void StopResize(HWND hwnd,bool finish){
     KillTimer(hwnd,resizeTimer);resizeStart=0;
     if(finish)ApplyBounds(hwnd,resizeTo);
 }
+static void UpdateMaterial(HWND hwnd) {
+    // Only transient cards use the experimental system backdrop; music stays opaque.
+    DWORD transparency=0, size=sizeof(transparency);
+    if(acrylicEnabled && HasOverlay() && !nagi::visual::palette.contrast)
+        RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            L"EnableTransparency",RRF_RT_REG_DWORD,nullptr,&transparency,&size);
+    const bool want=transparency!=0;
+    if(want==acrylicActive)return;
+    bool applied=false;
+    if(want){
+        const DWM_SYSTEMBACKDROP_TYPE backdrop=DWMSBT_TRANSIENTWINDOW;
+        const MARGINS glass{-1,-1,-1,-1};
+        applied=SUCCEEDED(DwmSetWindowAttribute(hwnd,DWMWA_SYSTEMBACKDROP_TYPE,&backdrop,sizeof(backdrop))) &&
+                SUCCEEDED(DwmExtendFrameIntoClientArea(hwnd,&glass));
+    }
+    if(!applied){
+        const DWM_SYSTEMBACKDROP_TYPE none=DWMSBT_NONE;
+        const MARGINS plain{0,0,0,0};
+        DwmSetWindowAttribute(hwnd,DWMWA_SYSTEMBACKDROP_TYPE,&none,sizeof(none));
+        DwmExtendFrameIntoClientArea(hwnd,&plain);
+    }
+    if(acrylicActive!=applied){acrylicActive=applied;ResetTarget();}
+}
 static void Position(HWND hwnd) {
+    UpdateMaterial(hwnd);
     POINT cursor{};
     GetCursorPos(&cursor);
     HMONITOR monitor = primaryMonitor ? MonitorFromPoint(POINT{0,0},MONITOR_DEFAULTTOPRIMARY)
@@ -271,11 +296,19 @@ static void Paint(HWND hwnd) {
     const float dpi = static_cast<float>(GetDpiForWindow(hwnd));
     if (!target && rc.right > 0 && rc.bottom > 0) {
         auto props = D2D1::RenderTargetProperties();
+        if(acrylicActive)props.pixelFormat=D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED);
         props.dpiX = props.dpiY = dpi;
         if (SUCCEEDED(factory->CreateHwndRenderTarget(props,
             D2D1::HwndRenderTargetProperties(hwnd, D2D1::SizeU(rc.right, rc.bottom)), target.GetAddressOf()))) {
             if (FAILED(target->CreateSolidColorBrush(D2D1::ColorF(0xffffff), brush.GetAddressOf())))
                 target.Reset();
+            else if(acrylicActive)target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        }
+        if(!target && acrylicActive){
+            acrylicActive=false;acrylicEnabled=false;
+            const DWM_SYSTEMBACKDROP_TYPE none=DWMSBT_NONE;const MARGINS plain{0,0,0,0};
+            DwmSetWindowAttribute(hwnd,DWMWA_SYSTEMBACKDROP_TYPE,&none,sizeof(none));DwmExtendFrameIntoClientArea(hwnd,&plain);
+            InvalidateRect(hwnd,nullptr,FALSE);
         }
     }
     if (target && brush) {
@@ -284,7 +317,8 @@ static void Paint(HWND hwnd) {
         using G=nagi::visual::Glyph;
         const auto s = target->GetSize();
         if (MusicVisible() && expanded) LoadArtwork();
-        target->BeginDraw(); target->Clear(bg);
+        target->BeginDraw();
+        if(acrylicActive){auto tint=bg;tint.a=.45f;target->Clear(tint);}else target->Clear(bg);
         brush->SetColor(edge);
         if(s.width>2 && s.height>2)target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(.5f,.5f,s.width-.5f,s.height-.5f),8,8),brush.Get());
         brush->SetColor(fg);
@@ -705,6 +739,7 @@ static void ShowDiagnostics(HWND hwnd) {
     report+=nagi::i18n::T(L"\n当前程序已注册开机启动：");report+=yes(nagi::background::StartupEnabled());
     report+=nagi::i18n::T(L"\nCtrl+Alt+N 已注册：");report+=yes(panelShortcut);
     report+=L"\nDPI: "+std::to_wstring(GetDpiForWindow(hwnd));
+    report+=nagi::i18n::T(L"\nAcrylic 已启用：");report+=yes(acrylicEnabled);
     report+=nagi::i18n::T(L"\n锁定键事件已注册：");report+=yes(rawRegistered);
     report+=nagi::i18n::T(L"\nUSB 事件已注册：");report+=yes(usbNotify!=nullptr);
     report+=nagi::i18n::T(L"\n蓝牙监听可用：");report+=yes(bluetooth.Active());
@@ -738,7 +773,7 @@ static void UpdateSettings(bool force=false) {
     nagi::settings_ui::SetPages({
         {toggle(startupId,nagi::i18n::T(L"开机启动"),startupEnabled,nagi::i18n::T(L"登录 Windows 后运行")),toggle(shortcutId,nagi::i18n::T(L"全局快捷键"),panelShortcut,nagi::i18n::T(L"Ctrl+Alt+N 打开管理面板")),{pauseId,paused?nagi::i18n::T(L"恢复展示"):nagi::i18n::T(L"暂停展示"),nagi::i18n::T(L"后台继续运行")},{pause30Id,nagi::i18n::T(L"暂停 30 分钟"),nagi::i18n::T(L"到期自动恢复")},{languageId,nagi::i18n::english.load()?L"Language · English":L"语言 · 简体中文",nagi::i18n::T(L"点击切换界面语言")}},
         {toggle(musicSettingId,nagi::i18n::T(L"音乐与歌词"),showMusicEnabled,nagi::i18n::T(L"显示当前音乐及可用歌词")),toggle(ztBridgeId,nagi::i18n::T(L"哲听联动"),ZTEnabled(),nagi::i18n::T(L"需要哲听发布端支持")),{autoPlayerId,nagi::i18n::T(L"自动选择播放器"),nagi::i18n::T(L"优先已联动的哲听")},{lyricsId,nagi::i18n::T(L"打开歌词目录"),nagi::i18n::T(L"本地 LRC 回退")}},
-        {toggle(fullscreenId,nagi::i18n::T(L"全屏避让"),avoidFullscreen,nagi::i18n::T(L"全屏应用出现时隐藏浮窗")),toggle(bottomSettingId,nagi::i18n::T(L"底部显示"),bottomAnchor,nagi::i18n::T(L"关闭时使用工作区顶部")),toggle(primarySettingId,nagi::i18n::T(L"固定主显示器"),primaryMonitor,nagi::i18n::T(L"关闭时使用当前浮窗或鼠标所在屏幕")),{widthId,nagi::i18n::T(L"音乐岛宽度 · ")+std::to_wstring(islandWidth)+L" DIP",nagi::i18n::T(L"点击切换宽度预设")},{marginId,nagi::i18n::T(L"边缘间距 · ")+std::to_wstring(islandMargin)+L" DIP",nagi::i18n::T(L"点击切换间距预设")},{fontId,nagi::i18n::T(L"歌词字号 · ")+std::to_wstring(lyricSize)+L" DIP",nagi::i18n::T(L"点击切换字号预设")},toggle(motionId,nagi::i18n::T(L"减少动画"),reduceMotion,nagi::i18n::T(L"额外关闭 Nagi 动画，仍遵循系统辅助功能"))},
+        {toggle(fullscreenId,nagi::i18n::T(L"全屏避让"),avoidFullscreen,nagi::i18n::T(L"全屏应用出现时隐藏浮窗")),toggle(bottomSettingId,nagi::i18n::T(L"底部显示"),bottomAnchor,nagi::i18n::T(L"关闭时使用工作区顶部")),toggle(primarySettingId,nagi::i18n::T(L"固定主显示器"),primaryMonitor,nagi::i18n::T(L"关闭时使用当前浮窗或鼠标所在屏幕")),{widthId,nagi::i18n::T(L"音乐岛宽度 · ")+std::to_wstring(islandWidth)+L" DIP",nagi::i18n::T(L"点击切换宽度预设")},{marginId,nagi::i18n::T(L"边缘间距 · ")+std::to_wstring(islandMargin)+L" DIP",nagi::i18n::T(L"点击切换间距预设")},{fontId,nagi::i18n::T(L"歌词字号 · ")+std::to_wstring(lyricSize)+L" DIP",nagi::i18n::T(L"点击切换字号预设")},toggle(motionId,nagi::i18n::T(L"减少动画"),reduceMotion,nagi::i18n::T(L"额外关闭 Nagi 动画，仍遵循系统辅助功能")),toggle(acrylicId,nagi::i18n::T(L"实验性 Acrylic"),acrylicEnabled,nagi::i18n::T(L"仅临时浮窗，依赖 Windows 11 与透明效果设置"))},
         {toggle(audioSettingId,nagi::i18n::T(L"自动音量提示"),showAudioEnabled,nagi::i18n::T(L"关闭后保留 Windows 原生行为")),toggle(powerSettingId,nagi::i18n::T(L"电源提示"),showPowerEnabled,nagi::i18n::T(L"电源与低电量变化")),toggle(brightnessSettingId,nagi::i18n::T(L"亮度提示"),showBrightnessEnabled,nagi::i18n::T(L"依赖系统亮度事件")),toggle(lockId,nagi::i18n::T(L"锁定键提示"),lockHints,nagi::i18n::T(L"实验性按键事件")),toggle(usbId,nagi::i18n::T(L"USB 插拔提示"),usbHints,nagi::i18n::T(L"仅显示连接状态")),{outputsId,nagi::i18n::T(L"查看音频输出设备"),nagi::i18n::T(L"在 Windows 设置中切换设备")},toggle(bluetoothHintsId,nagi::i18n::T(L"蓝牙连接提示"),bluetoothHints,nagi::i18n::T(L"仅监听配对设备的已知连接状态"))},
         {toggle(notificationId,nagi::i18n::T(L"通知镜像"),notifications.Active(),nagi::i18n::T(L"需要包身份与 Windows 授权")),toggle(previewId,nagi::i18n::T(L"通知正文"),notificationPreview&&sessionEvents,nagi::i18n::T(L"可能包含敏感内容，默认关闭")),{notificationDemoId,nagi::i18n::T(L"预览通知样式"),nagi::i18n::T(L"仅显示示例消息")},{notificationSettingsId,nagi::i18n::T(L"Windows 通知设置"),nagi::i18n::T(L"管理系统通知权限")},{excludeAppId,nagi::i18n::T(L"屏蔽最近通知应用"),nagi::i18n::T(L"仅影响 Nagi，不删除系统通知"),!lastNotificationAppId.empty()},{clearFilterId,nagi::i18n::T(L"清除应用过滤"),excludedNotificationApp.empty()?nagi::i18n::T(L"未设置"):excludedNotificationApp,!excludedNotificationApp.empty()}},
         {{diagnosticsId,nagi::i18n::T(L"运行诊断"),nagi::i18n::T(L"仅显示本地运行状态")},{displaySettingsId,nagi::i18n::T(L"Windows 显示设置"),nagi::i18n::T(L"管理显示器与内屏亮度")},{bluetoothSettingsId,nagi::i18n::T(L"Windows 蓝牙设置"),nagi::i18n::T(L"管理蓝牙设备")},{bluetoothListId,nagi::i18n::T(L"查看蓝牙连接"),nagi::i18n::T(L"已连接的配对设备")},{internalUpId,nagi::i18n::T(L"内屏亮度 +10%"),nagi::i18n::T(L"仅单一活动 WMI 屏幕")},{internalDownId,nagi::i18n::T(L"内屏亮度 -10%"),nagi::i18n::T(L"仅单一活动 WMI 屏幕")},{0,nagi::i18n::T(L"Nagi · 凪  v0.16.0"),nagi::i18n::T(L"安静存在，恰时响应。"),false}}
@@ -776,6 +811,7 @@ static void ExecuteCommand(HWND hwnd,UINT command) {
     case widthId: islandWidth=islandWidth<340?340:islandWidth<400?400:islandWidth<460?460:300;SaveNumber(hwnd,L"island_width",islandWidth);Position(hwnd);InvalidateRect(hwnd,nullptr,FALSE);break;
     case marginId: islandMargin=islandMargin<10?10:islandMargin<16?16:islandMargin<24?24:4;SaveNumber(hwnd,L"island_margin",islandMargin);Position(hwnd);break;
     case fontId: lyricSize=lyricSize<13?13:lyricSize<15?15:lyricSize<17?17:12;SaveNumber(hwnd,L"lyric_size",lyricSize);RefreshLyricFormat();InvalidateRect(hwnd,nullptr,FALSE);break;
+    case acrylicId: acrylicEnabled=!acrylicEnabled;SaveSetting(hwnd,L"acrylic",acrylicEnabled);UpdateMaterial(hwnd);InvalidateRect(hwnd,nullptr,FALSE);break;
     case motionId: reduceMotion=!reduceMotion;SaveSetting(hwnd,L"reduce_motion",reduceMotion);RefreshVisuals(hwnd);break;
     case notificationId:
         if(notifications.Active()||notifications.Pending()) {
@@ -1083,7 +1119,8 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
     case WM_DWMCOLORIZATIONCOLORCHANGED:
-        RefreshVisuals(hwnd);
+    case WM_DWMCOMPOSITIONCHANGED:
+        RefreshVisuals(hwnd);UpdateMaterial(hwnd);
         UpdateTrayPanel();
         if (IsWindowVisible(hwnd)) Position(hwnd);
         InvalidateRect(hwnd,nullptr,FALSE); return 0;
