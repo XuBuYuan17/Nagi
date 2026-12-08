@@ -36,3 +36,6 @@
 ## Desktop UX language
 
 - Simplified Chinese is the current primary UI language. All Nagi-owned user-facing menu items, messages, status labels and diagnostics must be Chinese-consistent; preserve original song lyrics, metadata, device names, protocol identifiers and Windows-owned UI. Avoid new English-only UI strings. Group settings by user task, not implementation detail. Keep the tray quick panel compact; advanced controls belong in a separate settings surface when implemented.
+
+## Product acceptance
+- Prefer finishing and verifying existing features over adding new ones. Keep user-facing settings consistent with actual supported behavior. Do not mark hardware, notification identity, ZTMusic sender, native OSD replacement or performance as verified based only on CI. Keep default opaque rendering and no extra runtime frameworks until measured evidence supports changes.
