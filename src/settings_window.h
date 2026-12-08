@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include "i18n.h"
 #include <string>
 #include <vector>
 #include <utility>
@@ -20,7 +21,7 @@ inline int D(int x){return MulDiv(x,window?GetDpiForWindow(window):96,96);}
 inline constexpr const wchar_t* categories[]={L"常规",L"音乐与歌词",L"桌面与外观",L"系统活动",L"通知与隐私",L"关于与诊断"};
 inline void Populate(){
     if(!window||!title||selected<0||selected>=static_cast<int>(pages.size()))return;
-    SetWindowTextW(title,categories[selected]);
+    SetWindowTextW(title,nagi::i18n::T(categories[selected]));
     const auto& page=pages[selected];
     for(int i=0;i<maxRows;++i){
         const bool show=i<static_cast<int>(page.size());
@@ -71,7 +72,7 @@ inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         };
         nav=make(L"LISTBOX",L"",WS_VISIBLE|WS_TABSTOP|LBS_NOTIFY|LBS_NOINTEGRALHEIGHT,navId);
         title=make(L"STATIC",L"",WS_VISIBLE,901);
-        for(auto category:categories)SendMessageW(nav,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(category));
+        for(auto category:categories)SendMessageW(nav,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(nagi::i18n::T(category)));
         SendMessageW(nav,LB_SETCURSEL,selected,0);
         for(int i=0;i<maxRows;++i){
             buttons[i]=make(L"BUTTON",L"",WS_TABSTOP|BS_OWNERDRAW,first+i);
@@ -135,7 +136,7 @@ inline void Open(HWND owner){
         const UINT dpi=GetDpiForWindow(owner);
         r.right=MulDiv(r.right,dpi,96);r.bottom=MulDiv(r.bottom,dpi,96);
         AdjustWindowRectExForDpi(&r,style,FALSE,0,dpi);
-        window=CreateWindowExW(0,wc.lpszClassName,L"Nagi · 设置",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,wc.hInstance,nullptr);
+        window=CreateWindowExW(0,wc.lpszClassName,nagi::i18n::T(L"Nagi · 设置"),style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,wc.hInstance,nullptr);
         if(!window)return;
     }
     Populate();ShowWindow(window,SW_RESTORE);SetForegroundWindow(window);SetFocus(nav);
