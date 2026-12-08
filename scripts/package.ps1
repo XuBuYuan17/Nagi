@@ -28,7 +28,12 @@ Compress-Archive -Path build/Release/Nagi.exe -DestinationPath dist/Nagi-windows
 $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
 $compiler = if ($iscc) { $iscc.Source } else { Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
 if (!(Test-Path $compiler)) { throw 'Inno Setup compiler not found' }
-Invoke-Checked $compiler @("/DMyAppVersion=$version",'packaging/nagi.iss')
+$setupArgs = @("/DMyAppVersion=$version")
+$chinese = Join-Path (Split-Path -Parent $compiler) 'Languages\ChineseSimplified.isl'
+if (Test-Path -LiteralPath $chinese) { $setupArgs += '/DNagiFullChinese=1' }
+else { Write-Warning 'Compiler lacks full Chinese language file; using existing Chinese common-flow messages.' }
+$setupArgs += 'packaging/nagi.iss'
+Invoke-Checked $compiler $setupArgs
 $names = @('Nagi-windows-x64.exe','Nagi-windows-x64-portable.zip','Nagi-windows-x64-setup.exe')
 $lines = foreach ($name in $names) {
     $hash = (Get-FileHash (Join-Path dist $name) -Algorithm SHA256).Hash.ToLowerInvariant()
