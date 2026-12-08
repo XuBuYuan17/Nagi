@@ -15,6 +15,7 @@
 #include "media_provider.h"
 #include "tray_panel.h"
 #include "background.h"
+#include "brightness_control.h"
 
 using Microsoft::WRL::ComPtr;
 static ComPtr<ID2D1Factory> factory;
@@ -27,6 +28,11 @@ static ComPtr<ID2D1Bitmap> artworkBitmap;
 static std::shared_ptr<const std::vector<uint8_t>> artworkSource;
 static void ResetTarget() { artworkBitmap.Reset(); artworkSource.reset(); brush.Reset(); target.Reset(); }
 static nagi::AudioProvider audio;
+static nagi::BrightnessControl brightnessControl;
+static std::wstring audioName, activityText;
+static bool activityOverlay=false, lockHints=false, usbHints=false, rawRegistered=false;
+static HDEVNOTIFY usbNotify=nullptr;
+static constexpr GUID usbInterface={0xa5dcbf10,0x6530,0x11d2,{0x90,0x1f,0x00,0xc0,0x4f,0xb9,0x51,0xed}};
 static nagi::MediaProvider media;
 static nagi::MediaState music;
 static bool expanded = false, volumeOverlay = false, powerOverlay = false;
@@ -40,7 +46,7 @@ static HPOWERNOTIFY brightnessNotify=nullptr;
 // GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS
 static constexpr GUID brightnessGuid={0x8ffee2c6,0x2d01,0x46be,{0xad,0xb9,0x39,0x8a,0xdd,0xc5,0xb4,0xff}};
 static HANDLE instanceMutex=nullptr;
-static bool MusicVisible() { return showMusicEnabled && !volumeOverlay && !powerOverlay && !brightnessOverlay && !music.title.empty(); }
+static bool MusicVisible() { return showMusicEnabled && !volumeOverlay && !powerOverlay && !brightnessOverlay && !activityOverlay && !music.title.empty(); }
 static float volume = 0;
 static bool muted = false, hasAudio = false, trayReady = false, hotkeys = false;
 static UINT taskbarCreated;
@@ -52,7 +58,7 @@ static bool startupEnabled=false;
 static ULONGLONG pauseDeadline=0;
 constexpr UINT trayMessage = WM_APP + 3;
 constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3, pauseTimer = 4;
-constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, playerBaseId = 200;
+constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, lockId=23, usbId=24, soundSettingsId=25, brightnessUpId=26, brightnessDownId=27, displaySettingsId=28, bluetoothSettingsId=29, outputsId=31, playerBaseId = 200;
 constexpr int upKey = 101, downKey = 102, muteKey = 103, panelKey=104;
 
 static std::filesystem::path SettingsPath() {
@@ -87,6 +93,7 @@ static void LoadSettings() {
     showBrightnessEnabled=ReadSetting(L"brightness",true);
     bottomAnchor=ReadSetting(L"bottom_anchor",false);
     primaryMonitor=ReadSetting(L"primary_monitor",false);
+    lockHints=ReadSetting(L"lock_key_hints",false);usbHints=ReadSetting(L"usb_hints",false);
     const auto path=SettingsPath();
     wchar_t app[1024]{};
     if(!path.empty())GetPrivateProfileStringW(L"Nagi",L"preferred_player",L"",app,1024,path.c_str());
@@ -196,7 +203,11 @@ static void Paint(HWND hwnd) {
         brush->SetColor(fg);
         textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        if (brightnessOverlay) {
+        if(activityOverlay) {
+            textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            target->DrawText(activityText.c_str(),static_cast<UINT32>(activityText.size()),textFormat.Get(),
+                D2D1::RectF(10,0,s.width-10,s.height),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        } else if (brightnessOverlay) {
             wchar_t label[32]{};
             swprintf_s(label,L"Brightness · %u%%",static_cast<unsigned>(brightness));
             target->DrawText(label,static_cast<UINT32>(wcslen(label)),textFormat.Get(),D2D1::RectF(8,0,s.width-8,s.height-9),brush.Get());
@@ -265,7 +276,11 @@ static void Paint(HWND hwnd) {
         } else if (hasAudio && s.width >= 130) {
             wchar_t label[24]{};
             swprintf_s(label, muted ? L"Muted" : L"%d%%", static_cast<int>(volume * 100 + .5f));
-            target->DrawText(L"Volume", 6, textFormat.Get(), D2D1::RectF(8, 0, 68, s.height), brush.Get());
+            target->DrawText(L"Volume", 6, textFormat.Get(), D2D1::RectF(8, 0, 68, audioName.empty()?s.height:28.f), brush.Get());
+            if(!audioName.empty()) {
+                textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                target->DrawText(audioName.c_str(),static_cast<UINT32>(audioName.size()),textFormat.Get(),D2D1::RectF(8,28,s.width-8,s.height),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
             target->DrawText(label, static_cast<UINT32>(wcslen(label)), textFormat.Get(),
                 D2D1::RectF(s.width-58, 0, s.width-6, s.height), brush.Get());
             const float left = 76, right = s.width - 66, y = s.height / 2;
@@ -313,7 +328,7 @@ static void Reveal(HWND hwnd) {
 static void ShowMusic(HWND hwnd) {
     KillTimer(hwnd,progressTimer);
     if (paused && trayReady) return;
-    if (volumeOverlay || powerOverlay || brightnessOverlay) return;
+    if (volumeOverlay || powerOverlay || brightnessOverlay || activityOverlay) return;
     if (!showMusicEnabled || music.title.empty()) {
         expanded=false;
         if (trayReady) { KillTimer(hwnd,desktopTimer); suppressed=false; ShowWindow(hwnd,SW_HIDE); }
@@ -327,7 +342,7 @@ static void ShowMusic(HWND hwnd) {
 }
 static void ShowFlyout(HWND hwnd) {
     if(paused && trayReady)return;
-    volumeOverlay=true; powerOverlay=false; brightnessOverlay=false;
+    volumeOverlay=true; powerOverlay=false; brightnessOverlay=false; activityOverlay=false;
     KillTimer(hwnd,progressTimer);
     hasAudio = audio.Read(volume, muted);
     Position(hwnd);
@@ -338,7 +353,7 @@ static void ShowFlyout(HWND hwnd) {
 static void ShowPower(HWND hwnd) {
     if(paused && trayReady)return;
     if (!GetSystemPowerStatus(&powerStatus)) return;
-    powerKnown=true; powerOverlay=true; volumeOverlay=false; brightnessOverlay=false;
+    powerKnown=true; powerOverlay=true; volumeOverlay=false; brightnessOverlay=false; activityOverlay=false;
     KillTimer(hwnd,progressTimer);
     Position(hwnd);
     Reveal(hwnd);
@@ -363,10 +378,54 @@ static void ObserveBrightness(HWND hwnd, LPARAM param) {
     const bool changed=brightnessKnown && value!=brightness;
     brightness=value; brightnessKnown=true;
     if (!changed || paused || !showBrightnessEnabled || volumeOverlay || powerOverlay) return;
-    brightnessOverlay=true;
+    brightnessOverlay=true;activityOverlay=false;
     KillTimer(hwnd,progressTimer);
     Position(hwnd); Reveal(hwnd); InvalidateRect(hwnd,nullptr,FALSE);
     if (trayReady) SetTimer(hwnd,hideTimer,2200,nullptr);
+}
+static void ShowActivity(HWND hwnd,const std::wstring& text) {
+    if(paused || !trayReady || volumeOverlay || powerOverlay || brightnessOverlay)return;
+    activityText=text;activityOverlay=true;
+    KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);
+    SetTimer(hwnd,hideTimer,1900,nullptr);
+}
+static bool ConfigureLockHints(HWND hwnd,bool enabled) {
+    RAWINPUTDEVICE device{1,6,enabled?RIDEV_INPUTSINK:RIDEV_REMOVE,enabled?hwnd:nullptr};
+    if(!RegisterRawInputDevices(&device,1,sizeof(device)))return false;
+    rawRegistered=enabled;return true;
+}
+static void OnRawInput(HWND hwnd,HRAWINPUT handle) {
+    if(!rawRegistered || !lockHints || paused)return;
+    RAWINPUT input{};UINT bytes=sizeof(input);
+    if(GetRawInputData(handle,RID_INPUT,&input,&bytes,sizeof(RAWINPUTHEADER))!=sizeof(RAWINPUT) ||
+       input.header.dwType!=RIM_TYPEKEYBOARD || !(input.data.keyboard.Flags&RI_KEY_BREAK))return;
+    // Only show key-release events for three lock keys; never retain or transmit input.
+    switch(input.data.keyboard.VKey) {
+    case VK_CAPITAL: ShowActivity(hwnd,L"Caps Lock · pressed");break;
+    case VK_NUMLOCK: ShowActivity(hwnd,L"Num Lock · pressed");break;
+    case VK_SCROLL: ShowActivity(hwnd,L"Scroll Lock · pressed");break;
+    }
+}
+static bool ConfigureUsbHints(HWND hwnd,bool enabled) {
+    if(!enabled){if(usbNotify&&!UnregisterDeviceNotification(usbNotify))return false;usbNotify=nullptr;return true;}
+    if(usbNotify)return true;
+    DEV_BROADCAST_DEVICEINTERFACE_W filter{};filter.dbcc_size=sizeof(filter);
+    filter.dbcc_devicetype=DBT_DEVTYP_DEVICEINTERFACE;filter.dbcc_classguid=usbInterface;
+    usbNotify=RegisterDeviceNotificationW(hwnd,&filter,DEVICE_NOTIFY_WINDOW_HANDLE);
+    return usbNotify!=nullptr;
+}
+static void OpenSystemSettings(HWND hwnd,const wchar_t* uri) {
+    if(reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd,L"open",uri,nullptr,nullptr,SW_SHOWNORMAL))<=32)
+        MessageBoxW(hwnd,L"Unable to open Windows Settings.",L"Nagi",MB_OK|MB_ICONINFORMATION);
+}
+static void ShowOutputs(HWND hwnd) {
+    std::wstring list=L"Active playback devices\n\n";
+    auto outputs=audio.Outputs();
+    if(outputs.empty())list+=L"No active devices found.";
+    for(const auto& item:outputs)list+=(item.current?L"● ":L"○ ")+item.name+L"\n";
+    list+=L"\nChange the default output in Windows Sound settings?";
+    if(MessageBoxW(hwnd,list.c_str(),L"Nagi audio outputs",MB_YESNO|MB_ICONINFORMATION)==IDYES)
+        OpenSystemSettings(hwnd,L"ms-settings:sound");
 }
 static void OpenLyricsFolder(HWND hwnd) {
     auto path=nagi::LocalLyrics::Directory();
@@ -463,7 +522,7 @@ static void SetPaused(HWND hwnd,bool value,unsigned minutes=0) {
     if(value && !trayReady)return;
     paused=value;pauseDeadline=0;
     KillTimer(hwnd,pauseTimer);KillTimer(hwnd,hideTimer);KillTimer(hwnd,progressTimer);KillTimer(hwnd,desktopTimer);
-    volumeOverlay=powerOverlay=brightnessOverlay=false;suppressed=false;
+    volumeOverlay=powerOverlay=brightnessOverlay=activityOverlay=false;suppressed=false;
     if(paused) {
         // Never intercept hardware volume keys while the island is hidden.
         DisableHotkeys(hwnd);
@@ -528,7 +587,26 @@ static void ExecuteCommand(HWND hwnd,UINT command) {
         startupEnabled=nagi::background::StartupEnabled();break;
     case shortcutId: SetPanelShortcut(hwnd,!panelShortcut,true);break;
     case diagnosticsId: ShowDiagnostics(hwnd);break;
-    case fullscreenId: avoidFullscreen=!avoidFullscreen; SaveSetting(hwnd,L"avoid_fullscreen",avoidFullscreen); if (volumeOverlay || powerOverlay || brightnessOverlay) Reveal(hwnd); else ShowMusic(hwnd); break;
+    case lockId:
+        if(ConfigureLockHints(hwnd,!lockHints)){lockHints=!lockHints;SaveSetting(hwnd,L"lock_key_hints",lockHints);}
+        else MessageBoxW(hwnd,L"Lock-key event registration failed.",L"Nagi",MB_OK|MB_ICONWARNING);
+        break;
+    case usbId:
+        if(ConfigureUsbHints(hwnd,!usbHints)){usbHints=!usbHints;SaveSetting(hwnd,L"usb_hints",usbHints);}
+        else MessageBoxW(hwnd,L"USB event registration failed.",L"Nagi",MB_OK|MB_ICONWARNING);
+        break;
+    case soundSettingsId: OpenSystemSettings(hwnd,L"ms-settings:sound");break;
+    case bluetoothSettingsId: OpenSystemSettings(hwnd,L"ms-settings:bluetooth");break;
+    case displaySettingsId: OpenSystemSettings(hwnd,L"ms-settings:display");break;
+    case outputsId: ShowOutputs(hwnd);break;
+    case brightnessUpId: case brightnessDownId: {
+        POINT p{};GetCursorPos(&p);
+        HMONITOR monitor=primaryMonitor?MonitorFromPoint(POINT{0,0},MONITOR_DEFAULTTOPRIMARY):MonitorFromPoint(p,MONITOR_DEFAULTTONEAREST);
+        if(!brightnessControl.Start(hwnd,monitor,command==brightnessUpId?1:-1))
+            MessageBoxW(hwnd,L"Brightness adjustment is busy or unavailable.",L"Nagi",MB_OK|MB_ICONINFORMATION);
+        break;
+    }
+    case fullscreenId: avoidFullscreen=!avoidFullscreen; SaveSetting(hwnd,L"avoid_fullscreen",avoidFullscreen); if (volumeOverlay || powerOverlay || brightnessOverlay || activityOverlay) Reveal(hwnd); else ShowMusic(hwnd); break;
     case musicSettingId: showMusicEnabled=!showMusicEnabled; SaveSetting(hwnd,L"music",showMusicEnabled); ShowMusic(hwnd); break;
     case audioSettingId: showAudioEnabled=!showAudioEnabled; SaveSetting(hwnd,L"audio",showAudioEnabled); if (!showAudioEnabled && volumeOverlay) {volumeOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd);} break;
     case powerSettingId: showPowerEnabled=!showPowerEnabled; SaveSetting(hwnd,L"power",showPowerEnabled); if (!showPowerEnabled && powerOverlay) {powerOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd);} break;
@@ -561,6 +639,17 @@ static void Menu(HWND hwnd) {
     AppendMenuW(menu,MF_STRING|(startupEnabled?MF_CHECKED:MF_UNCHECKED),startupId,L"Start with Windows");
     AppendMenuW(menu,MF_STRING|(panelShortcut?MF_CHECKED:MF_UNCHECKED),shortcutId,L"Ctrl+Alt+N: open management");
     AppendMenuW(menu,MF_STRING,diagnosticsId,L"Diagnostics");
+    HMENU devices=CreatePopupMenu();
+    if(devices){
+        AppendMenuW(devices,MF_STRING,outputsId,L"Active audio outputs");
+        AppendMenuW(devices,MF_STRING,soundSettingsId,L"Windows sound settings");
+        AppendMenuW(devices,MF_STRING,bluetoothSettingsId,L"Windows Bluetooth settings");
+        AppendMenuW(devices,MF_SEPARATOR,0,nullptr);
+        AppendMenuW(devices,MF_STRING|(brightnessControl.Busy()?MF_GRAYED:MF_ENABLED),brightnessUpId,L"Monitor brightness +10% (DDC/CI)");
+        AppendMenuW(devices,MF_STRING|(brightnessControl.Busy()?MF_GRAYED:MF_ENABLED),brightnessDownId,L"Monitor brightness -10% (DDC/CI)");
+        AppendMenuW(devices,MF_STRING,displaySettingsId,L"Windows display settings");
+        if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(devices),L"Devices and display"))DestroyMenu(devices);
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, showId, L"Show Nagi");
     AppendMenuW(menu, MF_STRING, muteId, L"Toggle mute");
@@ -576,6 +665,8 @@ static void Menu(HWND hwnd) {
         option(audioSettingId,L"Automatic volume popups",showAudioEnabled);
         option(powerSettingId,L"Automatic power popups",showPowerEnabled);
         option(brightnessSettingId,L"Automatic brightness popups",showBrightnessEnabled);
+        option(lockId,L"Lock-key press hints (experimental)",lockHints);
+        option(usbId,L"USB connection hints",usbHints);
         AppendMenuW(settings,MF_SEPARATOR,0,nullptr);
         option(bottomSettingId,L"Anchor to bottom of work area",bottomAnchor);
         option(primarySettingId,L"Use primary monitor",primaryMonitor);
@@ -624,7 +715,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         return 0;
     case nagi::audio_changed: if (showAudioEnabled || volumeOverlay) ShowFlyout(hwnd); return 0;
     case nagi::audio_device_changed:
-        audio.Rebind();
+        audio.Rebind();audioName=audio.DefaultName();
         if (!audio.Read(volume, muted)) DisableHotkeys(hwnd);
         if (showAudioEnabled || volumeOverlay) ShowFlyout(hwnd); return 0;
     case WM_HOTKEY:
@@ -634,6 +725,25 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         else if (w == downKey) audio.Step(false);
         else if (w == muteKey) audio.ToggleMute();
         ShowFlyout(hwnd); return 0;
+    case nagi::brightness_result:
+        brightnessControl.Complete();
+        if(w) {
+            brightness=static_cast<DWORD>(l);brightnessKnown=true;
+            if(!paused){volumeOverlay=powerOverlay=activityOverlay=false;brightnessOverlay=true;KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);if(trayReady)SetTimer(hwnd,hideTimer,2200,nullptr);}
+        } else if(!paused)MessageBoxW(hwnd,L"This display does not expose a usable DDC/CI brightness control. Use Windows display settings.",L"Nagi",MB_OK|MB_ICONINFORMATION);
+        return 0;
+    case WM_INPUT:
+        OnRawInput(hwnd,reinterpret_cast<HRAWINPUT>(l));
+        return DefWindowProcW(hwnd,message,w,l);
+    case WM_DEVICECHANGE:
+        if(usbHints && l && (w==DBT_DEVICEARRIVAL||w==DBT_DEVICEREMOVECOMPLETE)) {
+            const auto* h=reinterpret_cast<const DEV_BROADCAST_HDR*>(l);
+            if(h->dbch_devicetype==DBT_DEVTYP_DEVICEINTERFACE && h->dbch_size>=sizeof(DEV_BROADCAST_DEVICEINTERFACE_W)){
+                const auto* d=reinterpret_cast<const DEV_BROADCAST_DEVICEINTERFACE_W*>(h);
+                if(IsEqualGUID(d->dbcc_classguid,usbInterface))ShowActivity(hwnd,w==DBT_DEVICEARRIVAL?L"USB device connected":L"USB device disconnected");
+            }
+        }
+        return TRUE;
     case WM_POWERBROADCAST:
         if(w==PBT_APMRESUMEAUTOMATIC && paused && pauseDeadline && GetTickCount64()>=pauseDeadline){SetPaused(hwnd,false);UpdateTrayPanel();}
         if (w==PBT_APMPOWERSTATUSCHANGE || w==PBT_APMRESUMEAUTOMATIC) ObservePower(hwnd);
@@ -665,23 +775,23 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
             } else KillTimer(hwnd,pauseTimer);
             return 0;
         }
-        if (w == hideTimer) { KillTimer(hwnd,hideTimer); volumeOverlay=false; powerOverlay=false; brightnessOverlay=false; ShowMusic(hwnd); }
+        if (w == hideTimer) { KillTimer(hwnd,hideTimer); volumeOverlay=false; powerOverlay=false; brightnessOverlay=false; activityOverlay=false; ShowMusic(hwnd); }
         else if (w == progressTimer && MusicVisible() && expanded && !suppressed) InvalidateRect(hwnd,nullptr,FALSE);
         else if (w == desktopTimer) {
             const bool hide=IsFullscreen(hwnd);
             if (hide && !suppressed) { suppressed=true; KillTimer(hwnd,progressTimer); ShowWindow(hwnd,SW_HIDE); }
             else if (!hide && suppressed) {
                 suppressed=false;
-                if (volumeOverlay || powerOverlay || brightnessOverlay) Reveal(hwnd); else ShowMusic(hwnd);
+                if (volumeOverlay || powerOverlay || brightnessOverlay || activityOverlay) Reveal(hwnd); else ShowMusic(hwnd);
             }
         }
         return 0;
     case WM_MOUSEWHEEL:
-        if (MusicVisible() || powerOverlay || brightnessOverlay) return 0;
+        if (MusicVisible() || powerOverlay || brightnessOverlay || activityOverlay) return 0;
         audio.Step(GET_WHEEL_DELTA_WPARAM(w)>0); ShowFlyout(hwnd); return 0;
     case WM_LBUTTONUP: {
         const int x = GET_X_LPARAM(l);
-        if (powerOverlay || brightnessOverlay) { powerOverlay=false; brightnessOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd); return 0; }
+        if (powerOverlay || brightnessOverlay || activityOverlay) { powerOverlay=false; brightnessOverlay=false; activityOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd); return 0; }
         if (MusicVisible()) {
             const float scale=GetDpiForWindow(hwnd)/96.f;
             const float dx=x/scale, dy=GET_Y_LPARAM(l)/scale;
@@ -720,6 +830,9 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     case WM_DESTROY:
         nagi::tray::Destroy();
         KillTimer(hwnd,pauseTimer);UnregisterHotKey(hwnd,panelKey);
+        if(rawRegistered)ConfigureLockHints(hwnd,false);
+        if(usbNotify)ConfigureUsbHints(hwnd,false);
+        brightnessControl.Stop();
         if (brightnessNotify) UnregisterPowerSettingNotification(brightnessNotify);
         KillTimer(hwnd,hideTimer); KillTimer(hwnd,progressTimer); KillTimer(hwnd,desktopTimer); DisableHotkeys(hwnd); media.Stop(); audio.Stop(); Tray(hwnd,false);
         PostQuitMessage(0); return 0;
@@ -747,7 +860,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
     LoadSettings();
     brightnessNotify=RegisterPowerSettingNotification(hwnd,&brightnessGuid,DEVICE_NOTIFY_WINDOW_HANDLE);
     powerKnown=GetSystemPowerStatus(&powerStatus)!=FALSE;
-    audio.Start(hwnd); media.Select(selectedPlayer); media.Start(hwnd); Tray(hwnd,true);
+    audio.Start(hwnd);audioName=audio.DefaultName();
+    if(lockHints && !ConfigureLockHints(hwnd,true))lockHints=false;
+    if(usbHints && !ConfigureUsbHints(hwnd,true))usbHints=false;
+    media.Select(selectedPlayer); media.Start(hwnd); Tray(hwnd,true);
     if(ReadSetting(L"panel_shortcut",false))SetPanelShortcut(hwnd,true,false);
     if (!trayReady) ShowFlyout(hwnd);
     MSG message{}; BOOL result;
