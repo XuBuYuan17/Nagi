@@ -20,6 +20,11 @@ SetupIconFile=..\src\nagi.ico
 UninstallDisplayIcon={app}\Nagi.exe
 CloseApplications=yes
 RestartApplications=no
+#ifdef NagiFullChinese
+[Languages]
+Name: "zhcn"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "en"; MessagesFile: "compiler:Default.isl"
+#else
 [Messages]
 SetupAppTitle=安装
 SetupWindowTitle=安装 - %1
@@ -59,6 +64,7 @@ ExitSetupTitle=退出安装
 ExitSetupMessage=安装尚未完成。确定退出？
 UninstalledAll=%1 已成功卸载。
 ConfirmUninstall=确定要卸载 %1 及其组件吗？
+#endif
 [Files]
 Source: "..\build\Release\Nagi.exe"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
