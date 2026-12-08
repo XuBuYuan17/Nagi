@@ -14,6 +14,7 @@
 #include "audio_provider.h"
 #include "media_provider.h"
 #include "tray_panel.h"
+#include "background.h"
 
 using Microsoft::WRL::ComPtr;
 static ComPtr<ID2D1Factory> factory;
@@ -45,10 +46,14 @@ static bool muted = false, hasAudio = false, trayReady = false, hotkeys = false;
 static UINT taskbarCreated;
 static HICON trayIcon=nullptr;
 static bool trayV4=false;
+static bool paused=false, panelShortcut=false;
+static std::wstring selectedPlayer;
+static bool startupEnabled=false;
+static ULONGLONG pauseDeadline=0;
 constexpr UINT trayMessage = WM_APP + 3;
-constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3;
-constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, playerBaseId = 200;
-constexpr int upKey = 101, downKey = 102, muteKey = 103;
+constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3, pauseTimer = 4;
+constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, playerBaseId = 200;
+constexpr int upKey = 101, downKey = 102, muteKey = 103, panelKey=104;
 
 static std::filesystem::path SettingsPath() {
     auto dir=nagi::LocalLyrics::Directory();
@@ -65,6 +70,15 @@ static void SaveSetting(HWND hwnd,const wchar_t* name,bool value) {
     if (path.empty() || ec || !WritePrivateProfileStringW(L"Nagi",name,value?L"1":L"0",path.c_str()))
         MessageBoxW(hwnd,L"Setting applies for this session only; saving failed.",L"Nagi",MB_OK|MB_ICONWARNING);
 }
+static void SavePlayer(HWND hwnd,const std::wstring& app) {
+    selectedPlayer=app;
+    const auto path=SettingsPath();
+    std::error_code ec;
+    if(!path.empty())std::filesystem::create_directories(path.parent_path(),ec);
+    if(path.empty()||ec||!WritePrivateProfileStringW(L"Nagi",L"preferred_player",app.c_str(),path.c_str()))
+        MessageBoxW(hwnd,L"Player preference could not be saved.",L"Nagi",MB_OK|MB_ICONWARNING);
+    media.Select(app);
+}
 static void LoadSettings() {
     avoidFullscreen=ReadSetting(L"avoid_fullscreen",true);
     showMusicEnabled=ReadSetting(L"music",true);
@@ -73,6 +87,10 @@ static void LoadSettings() {
     showBrightnessEnabled=ReadSetting(L"brightness",true);
     bottomAnchor=ReadSetting(L"bottom_anchor",false);
     primaryMonitor=ReadSetting(L"primary_monitor",false);
+    const auto path=SettingsPath();
+    wchar_t app[1024]{};
+    if(!path.empty())GetPrivateProfileStringW(L"Nagi",L"preferred_player",L"",app,1024,path.c_str());
+    selectedPlayer=app;startupEnabled=nagi::background::StartupEnabled();
 }
 static bool LightTheme() {
     DWORD value = 0, size = sizeof(value);
@@ -284,6 +302,7 @@ static bool IsFullscreen(HWND hwnd) {
     return bounds.left<=screen.left+2 && bounds.top<=screen.top+2 && bounds.right>=screen.right-2 && bounds.bottom>=screen.bottom-2;
 }
 static void Reveal(HWND hwnd) {
+    if (paused && trayReady) { ShowWindow(hwnd,SW_HIDE); return; }
     if (trayReady) {
         SetTimer(hwnd,desktopTimer,500,nullptr);
         if (IsFullscreen(hwnd)) { suppressed=true; ShowWindow(hwnd,SW_HIDE); return; }
@@ -293,6 +312,7 @@ static void Reveal(HWND hwnd) {
 }
 static void ShowMusic(HWND hwnd) {
     KillTimer(hwnd,progressTimer);
+    if (paused && trayReady) return;
     if (volumeOverlay || powerOverlay || brightnessOverlay) return;
     if (!showMusicEnabled || music.title.empty()) {
         expanded=false;
@@ -306,6 +326,7 @@ static void ShowMusic(HWND hwnd) {
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 static void ShowFlyout(HWND hwnd) {
+    if(paused && trayReady)return;
     volumeOverlay=true; powerOverlay=false; brightnessOverlay=false;
     KillTimer(hwnd,progressTimer);
     hasAudio = audio.Read(volume, muted);
@@ -315,6 +336,7 @@ static void ShowFlyout(HWND hwnd) {
     if (trayReady) SetTimer(hwnd, hideTimer, 2200, nullptr);
 }
 static void ShowPower(HWND hwnd) {
+    if(paused && trayReady)return;
     if (!GetSystemPowerStatus(&powerStatus)) return;
     powerKnown=true; powerOverlay=true; volumeOverlay=false; brightnessOverlay=false;
     KillTimer(hwnd,progressTimer);
@@ -340,7 +362,7 @@ static void ObserveBrightness(HWND hwnd, LPARAM param) {
     if (value>100) return;
     const bool changed=brightnessKnown && value!=brightness;
     brightness=value; brightnessKnown=true;
-    if (!changed || !showBrightnessEnabled || volumeOverlay || powerOverlay) return;
+    if (!changed || paused || !showBrightnessEnabled || volumeOverlay || powerOverlay) return;
     brightnessOverlay=true;
     KillTimer(hwnd,progressTimer);
     Position(hwnd); Reveal(hwnd); InvalidateRect(hwnd,nullptr,FALSE);
@@ -437,23 +459,71 @@ static void ToggleZTBridge(HWND hwnd) {
     }
     media.Refresh();
 }
+static void SetPaused(HWND hwnd,bool value,unsigned minutes=0) {
+    if(value && !trayReady)return;
+    paused=value;pauseDeadline=0;
+    KillTimer(hwnd,pauseTimer);KillTimer(hwnd,hideTimer);KillTimer(hwnd,progressTimer);KillTimer(hwnd,desktopTimer);
+    volumeOverlay=powerOverlay=brightnessOverlay=false;suppressed=false;
+    if(paused) {
+        // Never intercept hardware volume keys while the island is hidden.
+        DisableHotkeys(hwnd);
+        ShowWindow(hwnd,SW_HIDE);
+        if(minutes) {
+            pauseDeadline=GetTickCount64()+minutes*60000ULL;
+            if(!SetTimer(hwnd,pauseTimer,minutes*60000U,nullptr))pauseDeadline=0;
+        }
+    } else ShowMusic(hwnd);
+}
+static void SetPanelShortcut(HWND hwnd,bool enabled,bool persist) {
+    if(panelShortcut){UnregisterHotKey(hwnd,panelKey);panelShortcut=false;}
+    if(enabled) {
+        panelShortcut=RegisterHotKey(hwnd,panelKey,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,'N')!=FALSE;
+        if(!panelShortcut && persist)MessageBoxW(hwnd,L"Ctrl+Alt+N is already unavailable. Use the tray icon instead.",L"Nagi",MB_OK|MB_ICONINFORMATION);
+    }
+    if(persist)SaveSetting(hwnd,L"panel_shortcut",panelShortcut);
+}
+static void ShowDiagnostics(HWND hwnd) {
+    const auto yes=[](bool v){return v?L"Yes":L"No";};
+    std::wstring report=L"Nagi v0.9.0\n\n";
+    report+=L"Tray registered: ";report+=yes(trayReady);
+    report+=L"\nMedia session: ";report+=yes(!music.title.empty());
+    report+=L"\nAudio endpoint: ";report+=yes(audio.Read(volume,muted));
+    report+=L"\nBrightness event received: ";report+=yes(brightnessKnown);
+    report+=L"\nZTMusic bridge enabled: ";report+=yes(ZTEnabled());
+    report+=L"\nDisplay paused: ";report+=yes(paused);
+    report+=L"\nStartup registered for this executable: ";report+=yes(nagi::background::StartupEnabled());
+    report+=L"\nCtrl+Alt+N registered: ";report+=yes(panelShortcut);
+    report+=L"\nDPI: "+std::to_wstring(GetDpiForWindow(hwnd));
+    report+=L"\n\nLocal status only. No history or network upload.";
+    MessageBoxW(hwnd,report.c_str(),L"Nagi diagnostics",MB_OK|MB_ICONINFORMATION);
+}
 static void UpdateTrayPanel() {
     if (!nagi::tray::panel || !IsWindowVisible(nagi::tray::panel)) return;
     HIGHCONTRASTW hc{sizeof(hc)};
     const bool contrast=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0) && (hc.dwFlags&HCF_HIGHCONTRASTON);
     nagi::tray::SetState({LightTheme(),contrast,showMusicEnabled,showAudioEnabled,showPowerEnabled,showBrightnessEnabled,avoidFullscreen,ZTEnabled(),
-        music.title.empty()?L"":music.title+(music.artist.empty()?L"":L" · "+music.artist)});
+        music.title.empty()?L"":music.title+(music.artist.empty()?L"":L" · "+music.artist),paused,startupEnabled});
 }
 static void OpenTrayPanel(HWND hwnd) {
     HIGHCONTRASTW hc{sizeof(hc)};
     const bool contrast=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0) && (hc.dwFlags&HCF_HIGHCONTRASTON);
     nagi::tray::SetState({LightTheme(),contrast,showMusicEnabled,showAudioEnabled,showPowerEnabled,showBrightnessEnabled,avoidFullscreen,ZTEnabled(),
-        music.title.empty()?L"":music.title+(music.artist.empty()?L"":L" · "+music.artist)});
+        music.title.empty()?L"":music.title+(music.artist.empty()?L"":L" · "+music.artist),paused,startupEnabled});
     nagi::tray::Open(hwnd);
 }
 static void ExecuteCommand(HWND hwnd,UINT command) {
     switch (command) {
-    case autoPlayerId: media.Select(L""); break;
+    case autoPlayerId: SavePlayer(hwnd,L""); break;
+    case pauseId: SetPaused(hwnd,!paused); break;
+    case pause15Id: SetPaused(hwnd,true,15); break;
+    case pause30Id: SetPaused(hwnd,true,30); break;
+    case pause60Id: SetPaused(hwnd,true,60); break;
+    case startupId:
+        if(!nagi::background::SetStartup(!nagi::background::StartupEnabled()))
+            MessageBoxW(hwnd,L"Unable to update startup registration.",L"Nagi",MB_OK|MB_ICONWARNING);
+        startupEnabled=nagi::background::StartupEnabled();break;
+    case shortcutId: SetPanelShortcut(hwnd,!panelShortcut,true);break;
+    case diagnosticsId: ShowDiagnostics(hwnd);break;
     case fullscreenId: avoidFullscreen=!avoidFullscreen; SaveSetting(hwnd,L"avoid_fullscreen",avoidFullscreen); if (volumeOverlay || powerOverlay || brightnessOverlay) Reveal(hwnd); else ShowMusic(hwnd); break;
     case musicSettingId: showMusicEnabled=!showMusicEnabled; SaveSetting(hwnd,L"music",showMusicEnabled); ShowMusic(hwnd); break;
     case audioSettingId: showAudioEnabled=!showAudioEnabled; SaveSetting(hwnd,L"audio",showAudioEnabled); if (!showAudioEnabled && volumeOverlay) {volumeOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd);} break;
@@ -463,7 +533,7 @@ static void ExecuteCommand(HWND hwnd,UINT command) {
     case primarySettingId: primaryMonitor=!primaryMonitor; SaveSetting(hwnd,L"primary_monitor",primaryMonitor); Position(hwnd); break;
     case showId: ShowFlyout(hwnd); break;
     case muteId: audio.ToggleMute(); ShowFlyout(hwnd); break;
-    case replaceId: ToggleHotkeys(hwnd); break;
+    case replaceId: if(!paused)ToggleHotkeys(hwnd); break;
     case powerId: ShowPower(hwnd); break;
     case lyricsId: OpenLyricsFolder(hwnd); break;
     case ztBridgeId: ToggleZTBridge(hwnd); break;
@@ -475,6 +545,19 @@ static void Menu(HWND hwnd) {
     nagi::tray::Hide();
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
+    AppendMenuW(menu, MF_STRING | (paused?MF_CHECKED:MF_UNCHECKED),pauseId,paused?L"Resume display":L"Pause display");
+    HMENU pauses=CreatePopupMenu();
+    if(pauses){
+        AppendMenuW(pauses,MF_STRING,pause15Id,L"15 minutes");
+        AppendMenuW(pauses,MF_STRING,pause30Id,L"30 minutes");
+        AppendMenuW(pauses,MF_STRING,pause60Id,L"1 hour");
+        if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(pauses),L"Pause for"))DestroyMenu(pauses);
+    }
+    startupEnabled=nagi::background::StartupEnabled();
+    AppendMenuW(menu,MF_STRING|(startupEnabled?MF_CHECKED:MF_UNCHECKED),startupId,L"Start with Windows");
+    AppendMenuW(menu,MF_STRING|(panelShortcut?MF_CHECKED:MF_UNCHECKED),shortcutId,L"Ctrl+Alt+N: open management");
+    AppendMenuW(menu,MF_STRING,diagnosticsId,L"Diagnostics");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, showId, L"Show Nagi");
     AppendMenuW(menu, MF_STRING, muteId, L"Toggle mute");
     AppendMenuW(menu, MF_STRING, powerId, L"Show power status");
@@ -511,7 +594,7 @@ static void Menu(HWND hwnd) {
     PostMessageW(hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
     if (command>=playerBaseId && command<playerBaseId+32 && command-playerBaseId<playerList.size()) {
-        media.Select(playerList[command-playerBaseId]); return;
+        SavePlayer(hwnd,playerList[command-playerBaseId]); return;
     }
     ExecuteCommand(hwnd,command);
 }
@@ -525,7 +608,7 @@ static void SetFromPointer(HWND hwnd, int x) {
 static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
     if (taskbarCreated && message == taskbarCreated) {
         Tray(hwnd,true);
-        if (!trayReady) ShowFlyout(hwnd);
+        if (!trayReady) { SetPaused(hwnd,false); ShowFlyout(hwnd); }
         return 0;
     }
     switch (message) {
@@ -541,12 +624,14 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         if (!audio.Read(volume, muted)) DisableHotkeys(hwnd);
         if (showAudioEnabled || volumeOverlay) ShowFlyout(hwnd); return 0;
     case WM_HOTKEY:
+        if(w==panelKey && panelShortcut){OpenTrayPanel(hwnd);return 0;}
         if (!hotkeys) return 0;
         if (w == upKey) audio.Step(true);
         else if (w == downKey) audio.Step(false);
         else if (w == muteKey) audio.ToggleMute();
         ShowFlyout(hwnd); return 0;
     case WM_POWERBROADCAST:
+        if(w==PBT_APMRESUMEAUTOMATIC && paused && pauseDeadline && GetTickCount64()>=pauseDeadline){SetPaused(hwnd,false);UpdateTrayPanel();}
         if (w==PBT_APMPOWERSTATUSCHANGE || w==PBT_APMRESUMEAUTOMATIC) ObservePower(hwnd);
         if (w==PBT_POWERSETTINGCHANGE) ObserveBrightness(hwnd,l);
         return TRUE;
@@ -568,6 +653,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         if (IsWindowVisible(hwnd)) Position(hwnd);
         InvalidateRect(hwnd,nullptr,FALSE); return 0;
     case WM_TIMER:
+        if(w==pauseTimer) {if(paused && pauseDeadline && GetTickCount64()>=pauseDeadline) {SetPaused(hwnd,false);UpdateTrayPanel();}return 0;}
         if (w == hideTimer) { KillTimer(hwnd,hideTimer); volumeOverlay=false; powerOverlay=false; brightnessOverlay=false; ShowMusic(hwnd); }
         else if (w == progressTimer && MusicVisible() && expanded && !suppressed) InvalidateRect(hwnd,nullptr,FALSE);
         else if (w == desktopTimer) {
@@ -622,6 +708,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     }
     case WM_DESTROY:
         nagi::tray::Destroy();
+        KillTimer(hwnd,pauseTimer);UnregisterHotKey(hwnd,panelKey);
         if (brightnessNotify) UnregisterPowerSettingNotification(brightnessNotify);
         KillTimer(hwnd,hideTimer); KillTimer(hwnd,progressTimer); KillTimer(hwnd,desktopTimer); DisableHotkeys(hwnd); media.Stop(); audio.Stop(); Tray(hwnd,false);
         PostQuitMessage(0); return 0;
@@ -649,7 +736,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
     LoadSettings();
     brightnessNotify=RegisterPowerSettingNotification(hwnd,&brightnessGuid,DEVICE_NOTIFY_WINDOW_HANDLE);
     powerKnown=GetSystemPowerStatus(&powerStatus)!=FALSE;
-    audio.Start(hwnd); media.Start(hwnd); Tray(hwnd,true); if (!trayReady) ShowFlyout(hwnd);
+    audio.Start(hwnd); media.Select(selectedPlayer); media.Start(hwnd); Tray(hwnd,true);
+    if(ReadSetting(L"panel_shortcut",false))SetPanelShortcut(hwnd,true,false);
+    if (!trayReady) ShowFlyout(hwnd);
     MSG message{}; BOOL result;
     while ((result=GetMessageW(&message,nullptr,0,0))>0) {
         if (!nagi::tray::Translate(message)) { TranslateMessage(&message); DispatchMessageW(&message); }
