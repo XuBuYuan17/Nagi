@@ -47,8 +47,17 @@ inline void Layout(){
     SetScrollInfo(window,SB_VERT,&si,TRUE);
     for(int i=0;i<maxRows;++i){
         const int y=top+i*D(66)-scroll;
-        const bool visible=i<count&&y>=top&&y+D(60)<=r.bottom-D(4);
+        const int bottom=y+D(60);
+        const bool visible=i<count&&bottom>top&&y<r.bottom-D(4);
         MoveWindow(buttons[i],left,y,width,D(60),TRUE);
+        if(visible){
+            const int clipTop=std::max(0,top-y),clipBottom=std::min(D(60),static_cast<int>(r.bottom)-D(4)-y);
+            if(clipTop>0||clipBottom<D(60)){
+                HRGN clip=CreateRectRgn(0,clipTop,width,clipBottom);
+                if(clip&&!SetWindowRgn(buttons[i],clip,TRUE))DeleteObject(clip);
+            }else if(GetWindowLongPtrW(buttons[i],GWL_STYLE)&WS_VISIBLE)SetWindowRgn(buttons[i],nullptr,TRUE);
+            else SetWindowRgn(buttons[i],nullptr,FALSE);
+        }
         ShowWindow(buttons[i],visible?SW_SHOWNA:SW_HIDE);
     }
     InvalidateRect(window,nullptr,FALSE);
@@ -191,7 +200,7 @@ inline void Open(HWND owner){
         RECT r{0,0,MulDiv(800,d,96),MulDiv(566,d,96)};
         const DWORD style=WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN|WS_VSCROLL;
         AdjustWindowRectExForDpi(&r,style,FALSE,WS_EX_CONTROLPARENT,d);
-        MONITORINFO mi{sizeof(mi)};GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&mi);
+        MONITORINFO mi{sizeof(mi)};if(!GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&mi))mi.rcWork={0,0,GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN)};
         const int width=std::min(static_cast<int>(r.right-r.left),static_cast<int>(mi.rcWork.right-mi.rcWork.left));
         const int height=std::min(static_cast<int>(r.bottom-r.top),static_cast<int>(mi.rcWork.bottom-mi.rcWork.top));
         window=CreateWindowExW(WS_EX_CONTROLPARENT,wc.lpszClassName,i18n::T(L"Nagi · 设置"),style,mi.rcWork.left+(mi.rcWork.right-mi.rcWork.left-width)/2,mi.rcWork.top+(mi.rcWork.bottom-mi.rcWork.top-height)/2,width,height,nullptr,nullptr,wc.hInstance,nullptr);
