@@ -68,7 +68,7 @@ static bool startupEnabled=false;
 static ULONGLONG pauseDeadline=0;
 constexpr UINT trayMessage = WM_APP + 3;
 constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3, pauseTimer = 4;
-constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, lockId=23, usbId=24, soundSettingsId=25, brightnessUpId=26, brightnessDownId=27, displaySettingsId=28, bluetoothSettingsId=29, outputsId=31, notificationId=32, previewId=33, notificationSettingsId=34, notificationDemoId=35, systemAudioId=36, mirrorAudioId=37, playerBaseId = 200;
+constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, lockId=23, usbId=24, soundSettingsId=25, brightnessUpId=26, brightnessDownId=27, displaySettingsId=28, bluetoothSettingsId=29, outputsId=31, notificationId=32, previewId=33, notificationSettingsId=34, notificationDemoId=35, systemAudioId=36, mirrorAudioId=37, openPanelId=38, playerBaseId = 200;
 constexpr int upKey = 101, downKey = 102, muteKey = 103, panelKey=104;
 
 static std::filesystem::path SettingsPath() {
@@ -674,6 +674,7 @@ static void ExecuteCommand(HWND hwnd,UINT command) {
         startupEnabled=nagi::background::StartupEnabled();break;
     case shortcutId: SetPanelShortcut(hwnd,!panelShortcut,true);break;
     case diagnosticsId: ShowDiagnostics(hwnd);break;
+    case openPanelId: OpenTrayPanel(hwnd);break;
     case notificationId:
         if(notifications.Active()||notifications.Pending()) {
             notifications.Stop();notificationEnabled=false;SaveSetting(hwnd,L"notifications",false);DismissNotification(hwnd);
@@ -733,6 +734,8 @@ static void Menu(HWND hwnd) {
     nagi::tray::Hide();
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
+    AppendMenuW(menu,MF_STRING,openPanelId,L"打开管理面板");
+    SetMenuDefaultItem(menu,openPanelId,FALSE);
     AppendMenuW(menu, MF_STRING | (paused?MF_CHECKED:MF_UNCHECKED),pauseId,paused?L"恢复展示":L"暂停展示");
     HMENU pauses=CreatePopupMenu();
     if(pauses){
@@ -741,10 +744,7 @@ static void Menu(HWND hwnd) {
         AppendMenuW(pauses,MF_STRING,pause60Id,L"1 小时");
         if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(pauses),L"定时暂停"))DestroyMenu(pauses);
     }
-    startupEnabled=nagi::background::StartupEnabled();
-    AppendMenuW(menu,MF_STRING|(startupEnabled?MF_CHECKED:MF_UNCHECKED),startupId,L"开机启动");
-    AppendMenuW(menu,MF_STRING|(panelShortcut?MF_CHECKED:MF_UNCHECKED),shortcutId,L"管理面板快捷键（Ctrl+Alt+N）");
-    AppendMenuW(menu,MF_STRING,diagnosticsId,L"运行诊断");
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
     HMENU notificationMenu=CreatePopupMenu();
     if(notificationMenu){
         AppendMenuW(notificationMenu,MF_STRING|(notifications.Active()||notifications.Pending()?MF_CHECKED:MF_UNCHECKED),notificationId,L"通知镜像（需应用包身份）");
@@ -755,6 +755,10 @@ static void Menu(HWND hwnd) {
     }
     HMENU devices=CreatePopupMenu();
     if(devices){
+        AppendMenuW(devices,MF_STRING,showId,L"查看音量");
+        AppendMenuW(devices,MF_STRING,muteId,L"切换静音");
+        AppendMenuW(devices,MF_STRING,powerId,L"查看电源状态");
+        AppendMenuW(devices,MF_SEPARATOR,0,nullptr);
         AppendMenuW(devices,MF_STRING,outputsId,L"查看音频输出设备");
         AppendMenuW(devices,MF_STRING,soundSettingsId,L"Windows 声音设置");
         AppendMenuW(devices,MF_STRING,bluetoothSettingsId,L"Windows 蓝牙设置");
@@ -764,12 +768,7 @@ static void Menu(HWND hwnd) {
         AppendMenuW(devices,MF_STRING,displaySettingsId,L"Windows 显示设置");
         if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(devices),L"设备与显示"))DestroyMenu(devices);
     }
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, showId, L"查看音量");
-    AppendMenuW(menu, MF_STRING, muteId, L"切换静音");
-    AppendMenuW(menu, MF_STRING, powerId, L"查看电源状态");
-    AppendMenuW(menu, MF_STRING, lyricsId, L"打开本地歌词目录");
-    AppendMenuW(menu, MF_STRING | (ZTEnabled()?MF_CHECKED:MF_UNCHECKED), ztBridgeId, L"哲听歌词与待播队列");
+
     HMENU audioModes=CreatePopupMenu();
     if(audioModes) {
         AppendMenuW(audioModes,MF_STRING,systemAudioId,L"仅 Windows");
@@ -798,10 +797,21 @@ static void Menu(HWND hwnd) {
     HMENU players=CreatePopupMenu();
     const auto playerList=music.players;
     if (players) {
+        AppendMenuW(players,MF_STRING|(ZTEnabled()?MF_CHECKED:MF_UNCHECKED),ztBridgeId,L"哲听歌词与待播队列");
+        AppendMenuW(players,MF_STRING,lyricsId,L"打开本地歌词目录");
+        AppendMenuW(players,MF_SEPARATOR,0,nullptr);
         AppendMenuW(players,MF_STRING | (music.selectedApp.empty()?MF_CHECKED:MF_UNCHECKED),autoPlayerId,L"自动选择（优先已联动的哲听）");
         for (size_t i=0;i<playerList.size() && i<32;++i)
             AppendMenuW(players,MF_STRING | (music.selectedApp==playerList[i]?MF_CHECKED:MF_UNCHECKED),playerBaseId+i,PlayerLabel(playerList[i]).c_str());
         if (!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(players),L"音乐播放器")) DestroyMenu(players);
+    }
+    HMENU backgroundMenu=CreatePopupMenu();
+    if(backgroundMenu){
+        startupEnabled=nagi::background::StartupEnabled();
+        AppendMenuW(backgroundMenu,MF_STRING|(startupEnabled?MF_CHECKED:MF_UNCHECKED),startupId,L"开机启动");
+        AppendMenuW(backgroundMenu,MF_STRING|(panelShortcut?MF_CHECKED:MF_UNCHECKED),shortcutId,L"管理面板快捷键（Ctrl+Alt+N）");
+        AppendMenuW(backgroundMenu,MF_STRING,diagnosticsId,L"运行诊断");
+        if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(backgroundMenu),L"后台与诊断"))DestroyMenu(backgroundMenu);
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, exitId, L"退出 Nagi");
@@ -919,7 +929,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     case WM_THEMECHANGED:
     case WM_DWMCOLORIZATIONCOLORCHANGED:
         nagi::visual::Refresh();nagi::visual::ApplyWindow(hwnd);
-        UpdateTrayPanel();
+        UpdateTrayPanel();nagi::tray::RefreshTheme();
         if (IsWindowVisible(hwnd)) Position(hwnd);
         InvalidateRect(hwnd,nullptr,FALSE); return 0;
     case WM_TIMER:
