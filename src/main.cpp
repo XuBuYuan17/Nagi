@@ -470,7 +470,10 @@ static void SetPaused(HWND hwnd,bool value,unsigned minutes=0) {
         ShowWindow(hwnd,SW_HIDE);
         if(minutes) {
             pauseDeadline=GetTickCount64()+minutes*60000ULL;
-            if(!SetTimer(hwnd,pauseTimer,minutes*60000U,nullptr))pauseDeadline=0;
+            if(!SetTimer(hwnd,pauseTimer,minutes*60000U,nullptr)) {
+                pauseDeadline=0;
+                MessageBoxW(hwnd,L"Timed pause unavailable. Resume manually from the tray.",L"Nagi",MB_OK|MB_ICONWARNING);
+            }
         }
     } else ShowMusic(hwnd);
 }
@@ -505,6 +508,7 @@ static void UpdateTrayPanel() {
         music.title.empty()?L"":music.title+(music.artist.empty()?L"":L" · "+music.artist),paused,startupEnabled});
 }
 static void OpenTrayPanel(HWND hwnd) {
+    startupEnabled=nagi::background::StartupEnabled();
     HIGHCONTRASTW hc{sizeof(hc)};
     const bool contrast=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0) && (hc.dwFlags&HCF_HIGHCONTRASTON);
     nagi::tray::SetState({LightTheme(),contrast,showMusicEnabled,showAudioEnabled,showPowerEnabled,showBrightnessEnabled,avoidFullscreen,ZTEnabled(),
@@ -653,7 +657,14 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         if (IsWindowVisible(hwnd)) Position(hwnd);
         InvalidateRect(hwnd,nullptr,FALSE); return 0;
     case WM_TIMER:
-        if(w==pauseTimer) {if(paused && pauseDeadline && GetTickCount64()>=pauseDeadline) {SetPaused(hwnd,false);UpdateTrayPanel();}return 0;}
+        if(w==pauseTimer) {
+            const auto now=GetTickCount64();
+            if(paused && pauseDeadline) {
+                if(now>=pauseDeadline){SetPaused(hwnd,false);UpdateTrayPanel();}
+                else SetTimer(hwnd,pauseTimer,static_cast<UINT>(pauseDeadline-now),nullptr);
+            } else KillTimer(hwnd,pauseTimer);
+            return 0;
+        }
         if (w == hideTimer) { KillTimer(hwnd,hideTimer); volumeOverlay=false; powerOverlay=false; brightnessOverlay=false; ShowMusic(hwnd); }
         else if (w == progressTimer && MusicVisible() && expanded && !suppressed) InvalidateRect(hwnd,nullptr,FALSE);
         else if (w == desktopTimer) {
