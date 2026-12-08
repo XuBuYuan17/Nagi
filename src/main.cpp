@@ -14,6 +14,7 @@
 #include <cstddef>
 #include "audio_provider.h"
 #include "media_provider.h"
+#include "visual_theme.h"
 #include "tray_panel.h"
 #include "background.h"
 #include "brightness_control.h"
@@ -109,15 +110,16 @@ static void LoadSettings() {
     if(!path.empty())GetPrivateProfileStringW(L"Nagi",L"preferred_player",L"",app,1024,path.c_str());
     selectedPlayer=app;startupEnabled=nagi::background::StartupEnabled();
 }
-static bool LightTheme() {
-    DWORD value = 0, size = sizeof(value);
-    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-        L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &value, &size);
-    return value != 0;
+static bool LightTheme() { return nagi::visual::palette.light; }
+static D2D1_COLOR_F Color(COLORREF c) {
+    return D2D1::ColorF(GetRValue(c)/255.f,GetGValue(c)/255.f,GetBValue(c)/255.f);
 }
-static D2D1_COLOR_F SystemColor(int index) {
-    const COLORREF c = GetSysColor(index);
-    return D2D1::ColorF(GetRValue(c)/255.f, GetGValue(c)/255.f, GetBValue(c)/255.f);
+static void Icon(nagi::visual::Glyph glyph,float x,float y,float size,D2D1_COLOR_F color) {
+    brush->SetColor(color);
+    const float scale=size/24.f;
+    nagi::visual::DrawGlyph(glyph,[&](float a,float b,float d,float e){
+        target->DrawLine(D2D1::Point2F(x+a*scale,y+b*scale),D2D1::Point2F(x+d*scale,y+e*scale),brush.Get(),1.6f);
+    });
 }
 static void Position(HWND hwnd) {
     POINT cursor{};
@@ -199,17 +201,14 @@ static void Paint(HWND hwnd) {
         }
     }
     if (target && brush) {
-        const bool light = LightTheme();
-        HIGHCONTRASTW hc{sizeof(HIGHCONTRASTW)};
-        const bool contrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0)
-            && (hc.dwFlags & HCF_HIGHCONTRASTON);
-        const auto bg = contrast ? SystemColor(COLOR_WINDOW) : D2D1::ColorF(light ? 0xf4f4f4 : 0x292929);
-        const auto fg = contrast ? SystemColor(COLOR_WINDOWTEXT) : D2D1::ColorF(light ? 0x202020 : 0xf3f3f3);
-        const auto accent = contrast ? SystemColor(COLOR_HIGHLIGHT) : D2D1::ColorF(light ? 0x0067c0 : 0x99c8ff);
-        const auto track = contrast ? SystemColor(COLOR_GRAYTEXT) : D2D1::ColorF(light ? 0xc3c3c3 : 0x565656);
+        const auto& theme=nagi::visual::palette;
+        const auto bg=Color(theme.bg),fg=Color(theme.fg),accent=Color(theme.accent),track=Color(theme.track),mutedColor=Color(theme.muted),edge=Color(theme.border);
+        using G=nagi::visual::Glyph;
         const auto s = target->GetSize();
         if (MusicVisible() && expanded) LoadArtwork();
         target->BeginDraw(); target->Clear(bg);
+        brush->SetColor(edge);
+        if(s.width>2 && s.height>2)target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(.5f,.5f,s.width-.5f,s.height-.5f),8,8),brush.Get());
         brush->SetColor(fg);
         textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -217,8 +216,9 @@ static void Paint(HWND hwnd) {
             textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             brush->SetColor(accent);
-            const auto app=L"●  "+notificationItem.app;
-            target->DrawText(app.c_str(),static_cast<UINT32>(app.size()),textFormat.Get(),D2D1::RectF(14,5,s.width-14,27),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            Icon(G::bell,13,7,18,accent);
+            const auto& app=notificationItem.app;
+            target->DrawText(app.c_str(),static_cast<UINT32>(app.size()),textFormat.Get(),D2D1::RectF(36,5,s.width-14,27),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
             brush->SetColor(fg);
             const auto title=notificationItem.title.empty()?std::wstring(L"New notification"):notificationItem.title;
             target->DrawText(title.c_str(),static_cast<UINT32>(title.size()),textFormat.Get(),D2D1::RectF(14,27,s.width-14,52),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -231,7 +231,8 @@ static void Paint(HWND hwnd) {
         } else if (brightnessOverlay) {
             wchar_t label[32]{};
             swprintf_s(label,L"Brightness · %u%%",static_cast<unsigned>(brightness));
-            target->DrawText(label,static_cast<UINT32>(wcslen(label)),textFormat.Get(),D2D1::RectF(8,0,s.width-8,s.height-9),brush.Get());
+            Icon(G::sun,14,7,20,accent);brush->SetColor(fg);
+            target->DrawText(label,static_cast<UINT32>(wcslen(label)),textFormat.Get(),D2D1::RectF(38,0,s.width-12,s.height-9),brush.Get());
             brush->SetColor(track);
             target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(16,s.height-12,s.width-16,s.height-9),1.5f,1.5f),brush.Get());
             brush->SetColor(accent);
@@ -243,7 +244,8 @@ static void Paint(HWND hwnd) {
             const wchar_t* label=powerStatus.ACLineStatus==1?L"Power connected":powerStatus.ACLineStatus==0?L"On battery":L"Power status";
             if (percent) swprintf_s(title,L"%s · %u%%",label,static_cast<unsigned>(powerStatus.BatteryLifePercent));
             else swprintf_s(title,L"%s",label);
-            target->DrawText(title,static_cast<UINT32>(wcslen(title)),textFormat.Get(),D2D1::RectF(8,0,s.width-8,s.height),brush.Get());
+            Icon(G::battery,14,(s.height-22)/2,22,accent);brush->SetColor(fg);
+            target->DrawText(title,static_cast<UINT32>(wcslen(title)),textFormat.Get(),D2D1::RectF(40,0,s.width-10,s.height),brush.Get());
         } else if (MusicVisible()) {
             auto draw = [&](const std::wstring& text, float left, float top, float right, float bottom, D2D1_COLOR_F color) {
                 if (right<=left || bottom<=top) return;
@@ -254,9 +256,9 @@ static void Paint(HWND hwnd) {
             };
             if (!expanded) {
                 const auto line=(!music.playing || music.lyric.empty()) ? music.title+(music.artist.empty()?L"":L" · "+music.artist) : music.lyric;
-                draw(music.playing?L"♫":L"Ⅱ",8,0,32,s.height,accent);
+                Icon(music.playing?G::music:G::pause,10,(s.height-20)/2,20,accent);
                 draw(line,38,0,s.width-30,s.height,fg);
-                draw(L"⌄",s.width-26,0,s.width-6,s.height,fg);
+                Icon(G::down,s.width-26,(s.height-18)/2,18,mutedColor);
             } else {
                 textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                 if (artworkBitmap) {
@@ -269,17 +271,17 @@ static void Paint(HWND hwnd) {
                     target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(12,9,52,49),5,5),brush.Get());
                 }
                 draw(music.title,62,7,s.width-38,32,fg);
-                draw(music.artist.empty()?music.app:music.artist,62,32,s.width-14,51,fg);
+                draw(music.artist.empty()?music.app:music.artist,62,32,s.width-14,51,mutedColor);
                 textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                draw(L"⌃",s.width-34,7,s.width-8,32,fg);
+                Icon(G::up,s.width-32,11,20,mutedColor);
                 const float third=(s.width-24)/3;
-                const wchar_t* labels[]={L"Previous",music.playing?L"Pause":L"Play",L"Next"};
+                const G glyphs[]={G::previous,music.playing?G::pause:G::play,G::next};
                 const bool enabled[]={music.previous,music.toggle,music.skip};
                 for (int i=0;i<3;++i) {
                     const float x=12+i*third;
                     brush->SetColor(track);
                     target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x+2,58,x+third-2,88),5,5),brush.Get());
-                    draw(labels[i],x+2,58,x+third-2,88,enabled[i]?fg:track);
+                    Icon(glyphs[i],x+(third-20)/2,63,20,enabled[i]?fg:track);
                 }
                 brush->SetColor(track);
                 target->DrawLine(D2D1::Point2F(12,98),D2D1::Point2F(s.width-12,98),brush.Get(),2.f);
@@ -297,14 +299,14 @@ static void Paint(HWND hwnd) {
         } else if (hasAudio && s.width >= 130) {
             wchar_t label[24]{};
             swprintf_s(label, muted ? L"Muted" : L"%d%%", static_cast<int>(volume * 100 + .5f));
-            target->DrawText(L"Volume", 6, textFormat.Get(), D2D1::RectF(8, 0, 68, audioName.empty()?s.height:28.f), brush.Get());
+            Icon(muted?G::mute:G::volume,20,audioName.empty()?(s.height-22)/2:4,22,fg);
             if(!audioName.empty()) {
                 textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 target->DrawText(audioName.c_str(),static_cast<UINT32>(audioName.size()),textFormat.Get(),D2D1::RectF(8,28,s.width-8,s.height),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
             target->DrawText(label, static_cast<UINT32>(wcslen(label)), textFormat.Get(),
-                D2D1::RectF(s.width-58, 0, s.width-6, s.height), brush.Get());
-            const float left = 76, right = s.width - 66, y = s.height / 2;
+                D2D1::RectF(s.width-58, 0, s.width-6, audioName.empty()?s.height:28.f), brush.Get());
+            const float left = 76, right = s.width - 66, y = audioName.empty()?s.height/2:14.f;
             brush->SetColor(track);
             target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left,y-2,right,y+2),2,2),brush.Get());
             const float amount = muted ? 0.f : volume;
@@ -623,7 +625,7 @@ static void NotificationResult(HWND hwnd,nagi::NotificationProvider::Result resu
 }
 static void ShowDiagnostics(HWND hwnd) {
     const auto yes=[](bool v){return v?L"Yes":L"No";};
-    std::wstring report=L"Nagi v0.12.0\n\n";
+    std::wstring report=L"Nagi v0.13.0\n\n";
     report+=L"Tray registered: ";report+=yes(trayReady);
     report+=L"\nMedia session: ";report+=yes(!music.title.empty());
     report+=L"\nAudio endpoint: ";report+=yes(audio.Read(volume,muted));
@@ -906,6 +908,8 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+        nagi::visual::Refresh();nagi::visual::ApplyWindow(hwnd);
         UpdateTrayPanel();
         if (IsWindowVisible(hwnd)) Position(hwnd);
         InvalidateRect(hwnd,nullptr,FALSE); return 0;
@@ -991,6 +995,9 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (!InitGraphics()) return 1;
+    DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
+    ComPtr<IDWriteInlineObject> ellipsis;
+    if(SUCCEEDED(writeFactory->CreateEllipsisTrimmingSign(textFormat.Get(),ellipsis.GetAddressOf())))textFormat->SetTrimming(&trimming,ellipsis.Get());
     if (std::wcsstr(command,L"--smoke-test")) return 0;
     instanceMutex=CreateMutexW(nullptr,FALSE,L"Local\\Nagi.Native.Windows");
     if (!instanceMutex) return 6;
@@ -1006,6 +1013,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
     HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
         wc.lpszClassName,L"Nagi",WS_POPUP,0,0,260,48,nullptr,nullptr,instance,nullptr);
     if (!hwnd) { CoUninitialize(); return 3; }
+    nagi::visual::Refresh();nagi::visual::ApplyWindow(hwnd);
     LoadSettings();
     sessionEvents=WTSRegisterSessionNotification(hwnd,NOTIFY_FOR_THIS_SESSION)!=FALSE;
     if(notificationEnabled)NotificationResult(hwnd,notifications.Start(hwnd,false),false);
