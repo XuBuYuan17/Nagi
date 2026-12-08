@@ -1,0 +1,40 @@
+name: Windows CI
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (MSVC x64)
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Package portable executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/Release/Nagi.exe dist/
+          Compress-Archive -Path dist/Nagi.exe -DestinationPath Nagi-windows-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nagi-windows-x64
+          path: Nagi-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
