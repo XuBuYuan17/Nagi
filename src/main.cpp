@@ -548,7 +548,7 @@ static void SetPanelShortcut(HWND hwnd,bool enabled,bool persist) {
 }
 static void ShowDiagnostics(HWND hwnd) {
     const auto yes=[](bool v){return v?L"Yes":L"No";};
-    std::wstring report=L"Nagi v0.9.0\n\n";
+    std::wstring report=L"Nagi v0.10.0\n\n";
     report+=L"Tray registered: ";report+=yes(trayReady);
     report+=L"\nMedia session: ";report+=yes(!music.title.empty());
     report+=L"\nAudio endpoint: ";report+=yes(audio.Read(volume,muted));
