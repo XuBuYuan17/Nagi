@@ -13,6 +13,7 @@
 #include <cstring>
 #include "audio_provider.h"
 #include "media_provider.h"
+#include "tray_panel.h"
 
 using Microsoft::WRL::ComPtr;
 static ComPtr<ID2D1Factory> factory;
@@ -42,6 +43,8 @@ static bool MusicVisible() { return showMusicEnabled && !volumeOverlay && !power
 static float volume = 0;
 static bool muted = false, hasAudio = false, trayReady = false, hotkeys = false;
 static UINT taskbarCreated;
+static HICON trayIcon=nullptr;
+static bool trayV4=false;
 constexpr UINT trayMessage = WM_APP + 3;
 constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3;
 constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, playerBaseId = 200;
@@ -350,15 +353,44 @@ static void OpenLyricsFolder(HWND hwnd) {
     std::filesystem::create_directories(path,ec);
     if (!ec) ShellExecuteW(hwnd,L"open",path.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
 }
+static HICON CreateTrayIcon() {
+    const int n=std::clamp(GetSystemMetrics(SM_CXSMICON),16,64);
+    BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth=n;bi.bmiHeader.biHeight=-n;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=32;bi.bmiHeader.biCompression=BI_RGB;
+    void* pixels=nullptr;HBITMAP color=CreateDIBSection(nullptr,&bi,DIB_RGB_COLORS,&pixels,nullptr,0);
+    if(!color)return nullptr;
+    auto* out=static_cast<DWORD*>(pixels);
+    // Neutral high-contrast tile and quiet two-line wave; generated at native tray size.
+    for(int y=0;y<n;++y)for(int x=0;x<n;++x){
+        unsigned a=0,red=0,green=0,blue=0;
+        for(int sy=0;sy<4;++sy)for(int sx=0;sx<4;++sx){
+            const double u=(x+(sx+.5)/4)/n,v=(y+(sy+.5)/4)/n;
+            const double dx=std::max(std::abs(u-.5)-.30,0.0),dy=std::max(std::abs(v-.5)-.30,0.0);
+            if(dx*dx+dy*dy>.14*.14)continue;
+            const double wave=.45+.10*std::sin((u-.20)*10.47);
+            const bool line=u>.19&&u<.81&&(std::abs(v-wave)<.055||std::abs(v-wave-.19)<.042);
+            a+=255;red+=line?246:51;green+=line?246:57;blue+=line?246:63;
+        }
+        out[y*n+x]=(a/16<<24)|(red/16<<16)|(green/16<<8)|(blue/16);
+    }
+    std::vector<BYTE> maskBits(static_cast<size_t>(((n+15)/16)*2*n),0);
+    HBITMAP mask=CreateBitmap(n,n,1,1,maskBits.data());
+    ICONINFO ii{};ii.fIcon=TRUE;ii.hbmColor=color;ii.hbmMask=mask;
+    HICON result=mask?CreateIconIndirect(&ii):nullptr;
+    if(mask)DeleteObject(mask);DeleteObject(color);return result;
+}
 static void Tray(HWND hwnd, bool add) {
     NOTIFYICONDATAW data{sizeof(data)};
     data.hWnd = hwnd; data.uID = 1;
-    data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     data.uCallbackMessage = trayMessage;
-    data.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    wcscpy_s(data.szTip, L"Nagi");
+    if(add&&!trayIcon)trayIcon=CreateTrayIcon();
+    data.hIcon = trayIcon?trayIcon:LoadIconW(nullptr, IDI_APPLICATION);
+    wcscpy_s(data.szTip, L"Nagi · 后台运行");
     trayReady = add && Shell_NotifyIconW(NIM_ADD, &data);
-    if (!add) Shell_NotifyIconW(NIM_DELETE, &data);
+    trayV4=false;
+    if(trayReady){data.uVersion=NOTIFYICON_VERSION_4;trayV4=Shell_NotifyIconW(NIM_SETVERSION,&data)!=FALSE;}
+    if (!add) {Shell_NotifyIconW(NIM_DELETE, &data);if(trayIcon)DestroyIcon(trayIcon);trayIcon=nullptr;}
 }
 static void DisableHotkeys(HWND hwnd) {
     UnregisterHotKey(hwnd, upKey); UnregisterHotKey(hwnd, downKey); UnregisterHotKey(hwnd, muteKey);
@@ -405,7 +437,42 @@ static void ToggleZTBridge(HWND hwnd) {
     }
     media.Refresh();
 }
+static void UpdateTrayPanel() {
+    if (!nagi::tray::panel || !IsWindowVisible(nagi::tray::panel)) return;
+    HIGHCONTRASTW hc{sizeof(hc)};
+    const bool contrast=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0) && (hc.dwFlags&HCF_HIGHCONTRASTON);
+    nagi::tray::SetState({LightTheme(),contrast,showMusicEnabled,showAudioEnabled,showPowerEnabled,showBrightnessEnabled,avoidFullscreen,ZTEnabled(),
+        music.title.empty()?L"":music.title+(music.artist.empty()?L"":L" · "+music.artist)});
+}
+static void OpenTrayPanel(HWND hwnd) {
+    HIGHCONTRASTW hc{sizeof(hc)};
+    const bool contrast=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0) && (hc.dwFlags&HCF_HIGHCONTRASTON);
+    nagi::tray::SetState({LightTheme(),contrast,showMusicEnabled,showAudioEnabled,showPowerEnabled,showBrightnessEnabled,avoidFullscreen,ZTEnabled(),
+        music.title.empty()?L"":music.title+(music.artist.empty()?L"":L" · "+music.artist)});
+    nagi::tray::Open(hwnd);
+}
+static void ExecuteCommand(HWND hwnd,UINT command) {
+    switch (command) {
+    case autoPlayerId: media.Select(L""); break;
+    case fullscreenId: avoidFullscreen=!avoidFullscreen; SaveSetting(hwnd,L"avoid_fullscreen",avoidFullscreen); if (volumeOverlay || powerOverlay || brightnessOverlay) Reveal(hwnd); else ShowMusic(hwnd); break;
+    case musicSettingId: showMusicEnabled=!showMusicEnabled; SaveSetting(hwnd,L"music",showMusicEnabled); ShowMusic(hwnd); break;
+    case audioSettingId: showAudioEnabled=!showAudioEnabled; SaveSetting(hwnd,L"audio",showAudioEnabled); if (!showAudioEnabled && volumeOverlay) {volumeOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd);} break;
+    case powerSettingId: showPowerEnabled=!showPowerEnabled; SaveSetting(hwnd,L"power",showPowerEnabled); if (!showPowerEnabled && powerOverlay) {powerOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd);} break;
+    case brightnessSettingId: showBrightnessEnabled=!showBrightnessEnabled; SaveSetting(hwnd,L"brightness",showBrightnessEnabled); if (!showBrightnessEnabled && brightnessOverlay) {brightnessOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd);} break;
+    case bottomSettingId: bottomAnchor=!bottomAnchor; SaveSetting(hwnd,L"bottom_anchor",bottomAnchor); Position(hwnd); break;
+    case primarySettingId: primaryMonitor=!primaryMonitor; SaveSetting(hwnd,L"primary_monitor",primaryMonitor); Position(hwnd); break;
+    case showId: ShowFlyout(hwnd); break;
+    case muteId: audio.ToggleMute(); ShowFlyout(hwnd); break;
+    case replaceId: ToggleHotkeys(hwnd); break;
+    case powerId: ShowPower(hwnd); break;
+    case lyricsId: OpenLyricsFolder(hwnd); break;
+    case ztBridgeId: ToggleZTBridge(hwnd); break;
+    case exitId: DestroyWindow(hwnd); break;
+    }
+    UpdateTrayPanel();
+}
 static void Menu(HWND hwnd) {
+    nagi::tray::Hide();
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     AppendMenuW(menu, MF_STRING, showId, L"Show Nagi");
@@ -446,24 +513,9 @@ static void Menu(HWND hwnd) {
     if (command>=playerBaseId && command<playerBaseId+32 && command-playerBaseId<playerList.size()) {
         media.Select(playerList[command-playerBaseId]); return;
     }
-    switch (command) {
-    case autoPlayerId: media.Select(L""); break;
-    case fullscreenId: avoidFullscreen=!avoidFullscreen; SaveSetting(hwnd,L"avoid_fullscreen",avoidFullscreen); if (volumeOverlay || powerOverlay || brightnessOverlay) Reveal(hwnd); else ShowMusic(hwnd); break;
-    case musicSettingId: showMusicEnabled=!showMusicEnabled; SaveSetting(hwnd,L"music",showMusicEnabled); ShowMusic(hwnd); break;
-    case audioSettingId: showAudioEnabled=!showAudioEnabled; SaveSetting(hwnd,L"audio",showAudioEnabled); if (!showAudioEnabled && volumeOverlay) {volumeOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd);} break;
-    case powerSettingId: showPowerEnabled=!showPowerEnabled; SaveSetting(hwnd,L"power",showPowerEnabled); if (!showPowerEnabled && powerOverlay) {powerOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd);} break;
-    case brightnessSettingId: showBrightnessEnabled=!showBrightnessEnabled; SaveSetting(hwnd,L"brightness",showBrightnessEnabled); if (!showBrightnessEnabled && brightnessOverlay) {brightnessOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd);} break;
-    case bottomSettingId: bottomAnchor=!bottomAnchor; SaveSetting(hwnd,L"bottom_anchor",bottomAnchor); Position(hwnd); break;
-    case primarySettingId: primaryMonitor=!primaryMonitor; SaveSetting(hwnd,L"primary_monitor",primaryMonitor); Position(hwnd); break;
-    case showId: ShowFlyout(hwnd); break;
-    case muteId: audio.ToggleMute(); ShowFlyout(hwnd); break;
-    case replaceId: ToggleHotkeys(hwnd); break;
-    case powerId: ShowPower(hwnd); break;
-    case lyricsId: OpenLyricsFolder(hwnd); break;
-    case ztBridgeId: ToggleZTBridge(hwnd); break;
-    case exitId: DestroyWindow(hwnd); break;
-    }
+    ExecuteCommand(hwnd,command);
 }
+
 static void SetFromPointer(HWND hwnd, int x) {
     const float scale = GetDpiForWindow(hwnd)/96.f;
     RECT rc{}; GetClientRect(hwnd,&rc);
@@ -479,6 +531,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     switch (message) {
     case nagi::media_changed:
         music=media.Read();
+        UpdateTrayPanel();
         if (music.title.empty()) expanded=false;
         ShowMusic(hwnd);
         return 0;
@@ -511,6 +564,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
+        UpdateTrayPanel();
         if (IsWindowVisible(hwnd)) Position(hwnd);
         InvalidateRect(hwnd,nullptr,FALSE); return 0;
     case WM_TIMER:
@@ -556,11 +610,18 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         ShowFlyout(hwnd); return 0;
     }
     case WM_RBUTTONUP: Menu(hwnd); return 0;
-    case trayMessage:
-        if (l == WM_RBUTTONUP) Menu(hwnd);
-        else if (l == WM_LBUTTONUP) { if (showMusicEnabled && !music.title.empty()) { volumeOverlay=false; powerOverlay=false; brightnessOverlay=false; KillTimer(hwnd,hideTimer); expanded=!expanded; ShowMusic(hwnd); } else ShowFlyout(hwnd); }
+    case nagi::tray::actionMessage:
+        if(w==nagi::tray::advancedAction)Menu(hwnd);
+        else ExecuteCommand(hwnd,static_cast<UINT>(w));
         return 0;
+    case trayMessage: {
+        const UINT event=trayV4?LOWORD(l):static_cast<UINT>(l);
+        if((trayV4&&event==WM_CONTEXTMENU)||(!trayV4&&event==WM_RBUTTONUP))Menu(hwnd);
+        else if((trayV4&&(event==NIN_SELECT||event==NIN_KEYSELECT))||(!trayV4&&event==WM_LBUTTONUP))OpenTrayPanel(hwnd);
+        return 0;
+    }
     case WM_DESTROY:
+        nagi::tray::Destroy();
         if (brightnessNotify) UnregisterPowerSettingNotification(brightnessNotify);
         KillTimer(hwnd,hideTimer); KillTimer(hwnd,progressTimer); KillTimer(hwnd,desktopTimer); DisableHotkeys(hwnd); media.Stop(); audio.Stop(); Tray(hwnd,false);
         PostQuitMessage(0); return 0;
@@ -591,7 +652,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
     audio.Start(hwnd); media.Start(hwnd); Tray(hwnd,true); if (!trayReady) ShowFlyout(hwnd);
     MSG message{}; BOOL result;
     while ((result=GetMessageW(&message,nullptr,0,0))>0) {
-        TranslateMessage(&message); DispatchMessageW(&message);
+        if (!nagi::tray::Translate(message)) { TranslateMessage(&message); DispatchMessageW(&message); }
     }
     if (IsWindow(hwnd)) DestroyWindow(hwnd);
     ResetTarget(); wic.Reset(); CoUninitialize(); CloseHandle(instanceMutex);
