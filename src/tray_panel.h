@@ -25,6 +25,7 @@ inline HWND panel=nullptr,owner=nullptr;
 inline HFONT font=nullptr,titleFont=nullptr,smallFont=nullptr;
 inline ULONGLONG deactivated=0;
 inline UINT dpi=96;
+inline int availableW=0,availableH=0;
 inline constexpr int ids[]={musicAction,audioAction,powerAction,brightnessAction,fullscreenAction,bridgeAction,pauseAction,startupAction,advancedAction,exitAction};
 inline constexpr const wchar_t* labels[]={L"音乐与歌词",L"音量提示",L"电源提示",L"亮度提示",L"全屏避让",L"哲听联动",L"暂停展示",L"开机启动",L"更多设置",L"退出 Nagi"};
 inline int D(int x){return MulDiv(x,dpi,96);}
@@ -87,6 +88,7 @@ inline void RefreshTheme(){if(panel && IsWindowVisible(panel)){if(!visual::palet
 inline void Layout(){
     dpi=GetDpiForWindow(panel);
     if(!dpi)dpi=96;
+    if(availableW>0&&availableH>0)dpi=std::max(48u,std::min({dpi,static_cast<UINT>(MulDiv(availableW,96,368)),static_cast<UINT>(MulDiv(availableH,96,436))}));
     HFONT oldFont=font,oldTitle=titleFont,oldSmall=smallFont;
     font=CreateFontW(-D(14),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
     titleFont=CreateFontW(-D(21),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
@@ -195,6 +197,8 @@ inline void Open(HWND host){
             WS_POPUP|WS_CLIPCHILDREN,center.x,center.y,368,436,nullptr,nullptr,wc.hInstance,nullptr);
         if(!panel)return;
     }
+    availableW=static_cast<int>(monitor.rcWork.right-monitor.rcWork.left);
+    availableH=static_cast<int>(monitor.rcWork.bottom-monitor.rcWork.top);
     SetWindowPos(panel,HWND_TOPMOST,center.x,center.y,368,436,SWP_NOACTIVATE);
     Layout();
     const auto& work=monitor.rcWork;
