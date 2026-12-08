@@ -4,6 +4,7 @@
 #include <highlevelmonitorconfigurationapi.h>
 #include <algorithm>
 #include <thread>
+#include "internal_brightness.h"
 
 namespace nagi {
 inline constexpr UINT brightness_result=WM_APP+21;
@@ -13,12 +14,13 @@ class BrightnessControl {
 public:
     ~BrightnessControl(){Stop();}
     bool Busy()const{return busy_;}
-    bool Start(HWND hwnd,HMONITOR monitor,int delta) {
-        if(busy_||!monitor)return false;
+    bool Start(HWND hwnd,HMONITOR monitor,int delta,bool internal=false) {
+        if(busy_||(!monitor&&!internal))return false;
         if(worker_.joinable())worker_.join();
         busy_=true;
         try {
-            worker_=std::thread([hwnd,monitor,delta]{
+            worker_=std::thread([hwnd,monitor,delta,internal]{
+                if(internal){DWORD percent=0;const bool ok=internal_display::Adjust(delta,percent);PostMessageW(hwnd,brightness_result,ok?1:0,percent);return;}
                 DWORD count=0;
                 // Avoid changing an ambiguous group of physical displays.
                 if(!GetNumberOfPhysicalMonitorsFromHMONITOR(monitor,&count)||count!=1){
