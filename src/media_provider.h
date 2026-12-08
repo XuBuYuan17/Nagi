@@ -63,9 +63,14 @@ class MediaProvider {
         if (!n || n >= 32768) return {};
         return std::filesystem::path(buffer) / L"Nagi" / L"media_snapshot.json";
     }
-    static void ReadBridge(MediaState& s, const std::filesystem::path& path) {
+    static bool IsZTMusic(const std::wstring& app) { return app==L"com.zheting.music" || app==L"com.zheting.music.dev"; }
+    static void ReadBridge(MediaState& s, std::filesystem::path path) {
         if (path.empty() || s.title.empty()) return;
         try {
+            if (IsZTMusic(s.app)) {
+                if (!std::filesystem::is_regular_file(path.parent_path()/L"enable_ztmusic")) return;
+                path=path.parent_path()/(L"media_"+s.app+L".json");
+            }
             std::error_code ec;
             auto size = std::filesystem::file_size(path,ec);
             if (ec || size > 65536) return;
@@ -126,12 +131,19 @@ class MediaProvider {
                 try {
                     if (dirty || !commands.empty()) {
                         auto current=manager.GetCurrentSession();
+                        Session ztmusic{nullptr};
+                        std::error_code markerError;
+                        const bool preferZT=preferred.empty() && !path.empty() && std::filesystem::is_regular_file(path.parent_path()/L"enable_ztmusic",markerError);
                         std::vector<std::wstring> players;
                         for (auto session:manager.GetSessions()) {
                             std::wstring id=session.SourceAppUserModelId().c_str();
                             if (std::find(players.begin(),players.end(),id)==players.end()) players.push_back(id);
                             if (!preferred.empty() && id==preferred) current=session;
+                            if (preferZT && IsZTMusic(id)) {
+                                if (!ztmusic || session==current) ztmusic=session;
+                            }
                         }
+                        if (ztmusic) current=ztmusic;
                         if (current != bound) {
                             propsRevoker.revoke(); playbackRevoker.revoke(); timelineRevoker.revoke();
                             bound=current; commands.clear();
@@ -228,6 +240,7 @@ public:
         if (worker_.joinable()) worker_.join();
     }
     MediaState Read() { std::lock_guard lock(stateMutex_); return state_; }
+    void Refresh() { signal_->Wake(); }
     void Select(std::wstring app) {
         { std::lock_guard lock(signal_->mutex); signal_->preferredApp=std::move(app); signal_->commands.clear(); signal_->dirty=true; }
         signal_->cv.notify_one();

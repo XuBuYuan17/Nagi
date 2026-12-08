@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Nagi VERSION 0.5.0 LANGUAGES CXX)
+project(Nagi VERSION 0.6.0 LANGUAGES CXX)
 
 add_executable(Nagi WIN32 src/main.cpp)
 target_compile_features(Nagi PRIVATE cxx_std_20)

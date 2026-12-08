@@ -8,6 +8,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <cwchar>
+#include <fstream>
 #include "audio_provider.h"
 #include "media_provider.h"
 
@@ -35,7 +36,7 @@ static bool muted = false, hasAudio = false, trayReady = false, hotkeys = false;
 static UINT taskbarCreated;
 constexpr UINT trayMessage = WM_APP + 3;
 constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3;
-constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, playerBaseId = 200;
+constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, playerBaseId = 200;
 constexpr int upKey = 101, downKey = 102, muteKey = 103;
 
 static bool LightTheme() {
@@ -318,6 +319,35 @@ static void ToggleHotkeys(HWND hwnd) {
             L"Nagi", MB_OK | MB_ICONINFORMATION);
     }
 }
+static std::filesystem::path ZTMarker() {
+    auto dir=nagi::LocalLyrics::Directory();
+    return dir.empty()?std::filesystem::path{}:dir.parent_path()/L"enable_ztmusic";
+}
+static bool ZTEnabled() {
+    std::error_code ec; auto marker=ZTMarker();
+    return !marker.empty() && std::filesystem::is_regular_file(marker,ec);
+}
+static void ToggleZTBridge(HWND hwnd) {
+    auto marker=ZTMarker();
+    if (marker.empty()) return;
+    std::error_code ec;
+    if (ZTEnabled()) {
+        std::filesystem::remove(marker,ec);
+        if (!ec) {
+            std::filesystem::remove(marker.parent_path()/L"media_com.zheting.music.json",ec);
+            ec.clear();
+            std::filesystem::remove(marker.parent_path()/L"media_com.zheting.music.dev.json",ec);
+        }
+    } else {
+        std::filesystem::create_directories(marker.parent_path(),ec);
+        if (!ec) {
+            std::ofstream file(marker,std::ios::binary);
+            if (file) file<<"1";
+            else MessageBoxW(hwnd,L"Cannot enable the local ZTMusic integration.",L"Nagi",MB_OK|MB_ICONWARNING);
+        }
+    }
+    media.Refresh();
+}
 static void Menu(HWND hwnd) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
@@ -325,12 +355,13 @@ static void Menu(HWND hwnd) {
     AppendMenuW(menu, MF_STRING, muteId, L"Toggle mute");
     AppendMenuW(menu, MF_STRING, powerId, L"Show power status");
     AppendMenuW(menu, MF_STRING, lyricsId, L"Open local lyrics folder");
+    AppendMenuW(menu, MF_STRING | (ZTEnabled()?MF_CHECKED:MF_UNCHECKED), ztBridgeId, L"ZTMusic lyrics and queue");
     AppendMenuW(menu, MF_STRING | (hotkeys ? MF_CHECKED : MF_UNCHECKED), replaceId, L"Experimental volume key takeover");
     AppendMenuW(menu, MF_STRING | (avoidFullscreen?MF_CHECKED:MF_UNCHECKED),fullscreenId,L"Hide over fullscreen apps");
     HMENU players=CreatePopupMenu();
     const auto playerList=music.players;
     if (players) {
-        AppendMenuW(players,MF_STRING | (music.selectedApp.empty()?MF_CHECKED:MF_UNCHECKED),autoPlayerId,L"Automatic (Windows)");
+        AppendMenuW(players,MF_STRING | (music.selectedApp.empty()?MF_CHECKED:MF_UNCHECKED),autoPlayerId,L"Automatic (prefer linked ZTMusic)");
         for (size_t i=0;i<playerList.size() && i<32;++i)
             AppendMenuW(players,MF_STRING | (music.selectedApp==playerList[i]?MF_CHECKED:MF_UNCHECKED),playerBaseId+i,playerList[i].c_str());
         if (!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(players),L"Music player")) DestroyMenu(players);
@@ -354,6 +385,7 @@ static void Menu(HWND hwnd) {
     case replaceId: ToggleHotkeys(hwnd); break;
     case powerId: ShowPower(hwnd); break;
     case lyricsId: OpenLyricsFolder(hwnd); break;
+    case ztBridgeId: ToggleZTBridge(hwnd); break;
     case exitId: DestroyWindow(hwnd); break;
     }
 }
