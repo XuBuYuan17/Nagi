@@ -187,7 +187,7 @@ static void Position(HWND hwnd) {
     const int inset=std::min(margin,static_cast<int>(work.bottom-work.top-height));
     const int y=bottomAnchor?work.bottom-height-inset:work.top+inset;
     const RECT desired{x,y,x+width,y+height};
-    if(resizeStart && EqualRect(&desired,&resizeTo))return;
+    if(resizeStart && nagi::visual::palette.motion && EqualRect(&desired,&resizeTo))return;
     StopResize(hwnd,false);
     RECT current{};GetWindowRect(hwnd,&current);
     if(animateResize && nagi::visual::palette.motion && IsWindowVisible(hwnd) && current.right-current.left==width && !EqualRect(&current,&desired)){
@@ -543,29 +543,7 @@ static void OpenLyricsFolder(HWND hwnd) {
 }
 static HICON CreateTrayIcon() {
     const int n=std::clamp(GetSystemMetrics(SM_CXSMICON),16,64);
-    BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth=n;bi.bmiHeader.biHeight=-n;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=32;bi.bmiHeader.biCompression=BI_RGB;
-    void* pixels=nullptr;HBITMAP color=CreateDIBSection(nullptr,&bi,DIB_RGB_COLORS,&pixels,nullptr,0);
-    if(!color)return nullptr;
-    auto* out=static_cast<DWORD*>(pixels);
-    // Neutral high-contrast tile and quiet two-line wave; generated at native tray size.
-    for(int y=0;y<n;++y)for(int x=0;x<n;++x){
-        unsigned a=0,red=0,green=0,blue=0;
-        for(int sy=0;sy<4;++sy)for(int sx=0;sx<4;++sx){
-            const double u=(x+(sx+.5)/4)/n,v=(y+(sy+.5)/4)/n;
-            const double dx=std::max(std::abs(u-.5)-.30,0.0),dy=std::max(std::abs(v-.5)-.30,0.0);
-            if(dx*dx+dy*dy>.14*.14)continue;
-            const double wave=.45+.10*std::sin((u-.20)*10.47);
-            const bool line=u>.19&&u<.81&&(std::abs(v-wave)<.055||std::abs(v-wave-.19)<.042);
-            a+=255;red+=line?246:51;green+=line?246:57;blue+=line?246:63;
-        }
-        out[y*n+x]=(a/16<<24)|(red/16<<16)|(green/16<<8)|(blue/16);
-    }
-    std::vector<BYTE> maskBits(static_cast<size_t>(((n+15)/16)*2*n),0);
-    HBITMAP mask=CreateBitmap(n,n,1,1,maskBits.data());
-    ICONINFO ii{};ii.fIcon=TRUE;ii.hbmColor=color;ii.hbmMask=mask;
-    HICON result=mask?CreateIconIndirect(&ii):nullptr;
-    if(mask)DeleteObject(mask);DeleteObject(color);return result;
+    return static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(1),IMAGE_ICON,n,n,0));
 }
 static void Tray(HWND hwnd, bool add) {
     NOTIFYICONDATAW data{sizeof(data)};
@@ -621,7 +599,7 @@ static void SetAudioMode(HWND hwnd,int mode) {
         DisableHotkeys(hwnd);showAudioEnabled=mode==1;
     }
     SaveSetting(hwnd,L"audio",showAudioEnabled);
-    if(!showAudioEnabled && (overlay==Overlay::volume)){SetOverlay(Overlay::none);CancelOverlayTimer(hwnd);ShowMusic(hwnd);}
+    if(!showAudioEnabled && (overlay==Overlay::volume)){StopDrag(hwnd);SetOverlay(Overlay::none);CancelOverlayTimer(hwnd);ShowMusic(hwnd);}
 }
 static std::filesystem::path ZTMarker() {
     auto dir=nagi::LocalLyrics::Directory();
@@ -801,7 +779,7 @@ static void ExecuteCommand(HWND hwnd,UINT command) {
         break;
     }
     case fullscreenId: avoidFullscreen=!avoidFullscreen; SaveSetting(hwnd,L"avoid_fullscreen",avoidFullscreen); if (HasOverlay()) Reveal(hwnd); else ShowMusic(hwnd); break;
-    case musicSettingId: showMusicEnabled=!showMusicEnabled; SaveSetting(hwnd,L"music",showMusicEnabled); ShowMusic(hwnd); break;
+    case musicSettingId: StopDrag(hwnd);showMusicEnabled=!showMusicEnabled; SaveSetting(hwnd,L"music",showMusicEnabled); ShowMusic(hwnd); break;
     case audioSettingId: SetAudioMode(hwnd,showAudioEnabled?0:1);break;
     case systemAudioId: SetAudioMode(hwnd,0);break;
     case mirrorAudioId: SetAudioMode(hwnd,1);break;
@@ -815,7 +793,7 @@ static void ExecuteCommand(HWND hwnd,UINT command) {
     case powerId: ShowPower(hwnd); break;
     case lyricsId: OpenLyricsFolder(hwnd); break;
     case ztBridgeId: ToggleZTBridge(hwnd); break;
-    case exitId: DestroyWindow(hwnd); break;
+    case exitId: DestroyWindow(hwnd); return;
     }
     UpdateTrayPanel();UpdateSettings();
 }
@@ -1021,7 +999,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         return TRUE;
     case WM_POWERBROADCAST:
         if(w==PBT_APMSUSPEND){DisableHotkeys(hwnd);UpdateTrayPanel();}
-        if(w==PBT_APMRESUMEAUTOMATIC && paused && pauseDeadline && GetTickCount64()>=pauseDeadline){SetPaused(hwnd,false);UpdateTrayPanel();}
+        if(w==PBT_APMRESUMEAUTOMATIC && paused && pauseDeadline && GetTickCount64()>=pauseDeadline){SetPaused(hwnd,false);UpdateTrayPanel();UpdateSettings();}
         if (w==PBT_APMPOWERSTATUSCHANGE || w==PBT_APMRESUMEAUTOMATIC) ObservePower(hwnd);
         if (w==PBT_POWERSETTINGCHANGE) ObserveBrightness(hwnd,l);
         return TRUE;
@@ -1047,7 +1025,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     case WM_TIMER:
         if(w==resizeTimer){
             if(!resizeStart)return 0;
-            if(!IsWindowVisible(hwnd)||!MusicVisible()){StopResize(hwnd,true);return 0;}
+            if(!IsWindowVisible(hwnd)||!MusicVisible()||!nagi::visual::palette.motion){StopResize(hwnd,true);return 0;}
             const double t=std::min(1.,(GetTickCount64()-resizeStart)/140.);
             const double e=1.-(1.-t)*(1.-t);
             auto lerp=[&](LONG a,LONG b){return static_cast<LONG>(std::lround(a+(b-a)*e));};
@@ -1057,7 +1035,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         if(w==pauseTimer) {
             const auto now=GetTickCount64();
             if(paused && pauseDeadline) {
-                if(now>=pauseDeadline){SetPaused(hwnd,false);UpdateTrayPanel();}
+                if(now>=pauseDeadline){SetPaused(hwnd,false);UpdateTrayPanel();UpdateSettings();}
                 else SetTimer(hwnd,pauseTimer,static_cast<UINT>(pauseDeadline-now),nullptr);
             } else KillTimer(hwnd,pauseTimer);
             return 0;
@@ -1066,7 +1044,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
             if(!overlayDeadline || !HasOverlay()){CancelOverlayTimer(hwnd);return 0;}
             const auto now=GetTickCount64();
             if(draggingVolume){overlayDeadline=now+2200;return 0;}
-            if(now<overlayDeadline){SetTimer(hwnd,hideTimer,static_cast<UINT>(overlayDeadline-now),nullptr);return 0;}
+            if(now<overlayDeadline && SetTimer(hwnd,hideTimer,static_cast<UINT>(overlayDeadline-now),nullptr))return 0;
             CancelOverlayTimer(hwnd);SetOverlay(Overlay::none);ShowMusic(hwnd);
         }
         else if (w == progressTimer && MusicVisible() && expanded && !suppressed) InvalidateRect(hwnd,nullptr,FALSE);
@@ -1176,7 +1154,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
     DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
     ComPtr<IDWriteInlineObject> ellipsis;
     if(SUCCEEDED(writeFactory->CreateEllipsisTrimmingSign(textFormat.Get(),ellipsis.GetAddressOf())))textFormat->SetTrimming(&trimming,ellipsis.Get());
-    if (std::wcsstr(command,L"--smoke-test")) return 0;
+    if (std::wcsstr(command,L"--smoke-test")) {
+        SetOverlay(Overlay::volume);if(!HasOverlay())return 10;
+        notificationItem.title=L"test";SetOverlay(Overlay::notification);
+        if(notificationItem.title!=L"test")return 11;
+        SetOverlay(Overlay::none);if(HasOverlay()||!notificationItem.title.empty())return 12;
+        return 0;
+    }
     instanceMutex=CreateMutexW(nullptr,FALSE,L"Local\\Nagi.Native.Windows");
     if (!instanceMutex) return 6;
     if (GetLastError()==ERROR_ALREADY_EXISTS) { CloseHandle(instanceMutex); return 0; }
@@ -1186,7 +1170,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
     taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc{};
     wc.lpfnWndProc=WindowProc; wc.hInstance=instance; wc.lpszClassName=L"NagiWindow";
-    wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+    wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));
     if (!RegisterClassW(&wc)) { CoUninitialize(); return 2; }
     HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
         wc.lpszClassName,L"Nagi",WS_POPUP,0,0,260,48,nullptr,nullptr,instance,nullptr);
