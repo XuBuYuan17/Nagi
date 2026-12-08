@@ -52,7 +52,7 @@ inline void UpdateLabels(){
     }
     InvalidateRect(panel,nullptr,FALSE);
 }
-inline void SetState(State value){state=std::move(value);UpdateLabels();}
+inline void SetState(State value){state=std::move(value);if(panel && IsWindowVisible(panel))UpdateLabels();}
 inline void Layout(){
     dpi=GetDpiForWindow(panel);
     if(!dpi)dpi=96;
@@ -154,10 +154,19 @@ inline void Open(HWND host){
     const int distTop=std::abs(center.y-work.top),distBottom=std::abs(center.y-work.bottom);
     const int distLeft=std::abs(center.x-work.left),distRight=std::abs(center.x-work.right);
     int x=center.x-width/2,y=icon.bottom+gap;
-    const int nearest=std::min({distTop,distBottom,distLeft,distRight});
-    if(nearest==distBottom)y=icon.top-height-gap;
-    else if(nearest==distLeft){x=icon.right+gap;y=center.y-height/2;}
-    else if(nearest==distRight){x=icon.left-width-gap;y=center.y-height/2;}
+    int edge=0;
+    if(center.y<work.top)edge=0;
+    else if(center.y>=work.bottom)edge=1;
+    else if(center.x<work.left)edge=2;
+    else if(center.x>=work.right)edge=3;
+    else if(work.top>monitor.rcMonitor.top)edge=0;
+    else if(work.bottom<monitor.rcMonitor.bottom)edge=1;
+    else if(work.left>monitor.rcMonitor.left)edge=2;
+    else if(work.right<monitor.rcMonitor.right)edge=3;
+    else {const int nearest=std::min({distTop,distBottom,distLeft,distRight});edge=nearest==distTop?0:nearest==distBottom?1:nearest==distLeft?2:3;}
+    if(edge==1)y=icon.top-height-gap;
+    else if(edge==2){x=icon.right+gap;y=center.y-height/2;}
+    else if(edge==3){x=icon.left-width-gap;y=center.y-height/2;}
     x=std::clamp(x,static_cast<int>(work.left),std::max(static_cast<int>(work.left),static_cast<int>(work.right)-width));
     y=std::clamp(y,static_cast<int>(work.top),std::max(static_cast<int>(work.top),static_cast<int>(work.bottom)-height));
     BOOL dark=!state.light;DwmSetWindowAttribute(panel,DWMWA_USE_IMMERSIVE_DARK_MODE,&dark,sizeof(dark));
