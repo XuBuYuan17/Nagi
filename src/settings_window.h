@@ -35,6 +35,14 @@ inline void Populate(){
     }
     InvalidateRect(window,nullptr,TRUE);
 }
+inline void RefreshLanguage(){
+    if(!window)return;
+    SetWindowTextW(window,nagi::i18n::T(L"Nagi · 设置"));
+    SendMessageW(nav,LB_RESETCONTENT,0,0);
+    for(auto category:categories)SendMessageW(nav,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(nagi::i18n::T(category)));
+    SendMessageW(nav,LB_SETCURSEL,selected,0);
+    Populate();
+}
 inline void SetPages(std::vector<Page> value){pages=std::move(value);if(window&&IsWindowVisible(window))Populate();}
 inline void Layout(){
     RECT r{};GetClientRect(window,&r);
