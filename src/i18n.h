@@ -5,6 +5,9 @@
 namespace nagi::i18n {
 inline std::atomic_bool english{false};
 inline constexpr std::pair<std::wstring_view,const wchar_t*> strings[]={
+    {L"实验性 Acrylic",L"Experimental Acrylic"},
+    {L"仅临时浮窗，依赖 Windows 11 与透明效果设置",L"Transient cards only; requires Windows 11 and system transparency"},
+    {L"\nAcrylic 已启用：",L"\nAcrylic enabled: "},
     {L"配置保存失败，本次运行仍然有效。",L"Unable to save configuration; changes apply for this session."},
     {L"通知过滤设置保存失败。",L"Could not save notification filter."},
     {L"无法保存播放器偏好。",L"Could not save player preference."},
