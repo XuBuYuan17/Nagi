@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include "i18n.h"
 #include <windowsx.h>
 #include <shellapi.h>
 #include <dwmapi.h>
@@ -65,14 +66,14 @@ inline void Rounded(HDC dc,RECT r,COLORREF fill,COLORREF border,int radius){
     RoundRect(dc,r.left,r.top,r.right,r.bottom,D(radius),D(radius));
     SelectObject(dc,op);SelectObject(dc,ob);DeleteObject(p);DeleteObject(b);
 }
-inline const wchar_t* Label(int i){return ids[i]==pauseAction && state.paused?L"恢复展示":labels[i];}
+inline const wchar_t* Label(int i){return ids[i]==pauseAction && state.paused?nagi::i18n::T(L"恢复展示"):nagi::i18n::T(labels[i]);}
 inline void UpdateLabels(){
     if(!panel)return;
     for(size_t i=0;i<10;++i) {
         HWND child=GetDlgItem(panel,ids[i]);
         std::wstring name=Label(static_cast<int>(i));
-        if(ids[i]==pauseAction)name+=state.paused?L" · 已暂停":L" · 展示中";
-        else if(i<8)name+=Enabled(ids[i])?L" · 开启":L" · 关闭";
+        if(ids[i]==pauseAction)name+=state.paused?nagi::i18n::T(L" · 已暂停"):nagi::i18n::T(L" · 展示中");
+        else if(i<8)name+=Enabled(ids[i])?nagi::i18n::T(L" · 开启"):nagi::i18n::T(L" · 关闭");
         SetWindowTextW(child,name.c_str());InvalidateRect(child,nullptr,FALSE);
     }
     InvalidateRect(panel,nullptr,FALSE);
@@ -105,7 +106,7 @@ inline void Hide(){if(panel){StopEntrance(false);ShowWindow(panel,SW_HIDE);}}
 inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     switch(msg){
     case WM_CREATE:
-        for(int i=0;i<10;++i)CreateWindowExW(0,L"BUTTON",labels[i],WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,
+        for(int i=0;i<10;++i)CreateWindowExW(0,L"BUTTON",nagi::i18n::T(labels[i]),WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,
             0,0,0,0,hwnd,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ids[i])),GetModuleHandleW(nullptr),nullptr);
         return 0;
     case WM_ACTIVATE:
@@ -117,12 +118,12 @@ inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         PAINTSTRUCT ps{};HDC dc=BeginPaint(hwnd,&ps);RECT r{};GetClientRect(hwnd,&r);
         HBRUSH bg=CreateSolidBrush(Bg());FillRect(dc,&r,bg);DeleteObject(bg);
         Text(dc,L"Nagi",RECT{D(16),D(12),D(210),D(42)},titleFont,Fg(),DT_SINGLELINE|DT_VCENTER);
-        Text(dc,state.paused?L"展示已暂停":L"后台运行中",RECT{D(200),D(16),D(304),D(38)},smallFont,Muted(),DT_SINGLELINE|DT_RIGHT|DT_VCENTER);
+        Text(dc,state.paused?nagi::i18n::T(L"展示已暂停"):nagi::i18n::T(L"后台运行中"),RECT{D(200),D(16),D(304),D(38)},smallFont,Muted(),DT_SINGLELINE|DT_RIGHT|DT_VCENTER);
         const COLORREF tile=visual::palette.tile;
         Rounded(dc,RECT{D(16),D(50),D(304),D(98)},tile,state.contrast?Fg():tile,8);
-        Text(dc,L"当前音乐",RECT{D(28),D(53),D(292),D(71)},smallFont,Muted(),DT_SINGLELINE|DT_VCENTER);
-        Text(dc,state.track.empty()?L"暂无媒体活动":state.track,RECT{D(28),D(72),D(292),D(94)},font,Fg(),DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
-        Text(dc,L"管理",RECT{D(16),D(316),D(304),D(331)},smallFont,Muted(),DT_SINGLELINE|DT_VCENTER);
+        Text(dc,nagi::i18n::T(L"当前音乐"),RECT{D(28),D(53),D(292),D(71)},smallFont,Muted(),DT_SINGLELINE|DT_VCENTER);
+        Text(dc,state.track.empty()?nagi::i18n::T(L"暂无媒体活动"):state.track,RECT{D(28),D(72),D(292),D(94)},font,Fg(),DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+        Text(dc,nagi::i18n::T(L"管理"),RECT{D(16),D(316),D(304),D(331)},smallFont,Muted(),DT_SINGLELINE|DT_VCENTER);
         EndPaint(hwnd,&ps);return 0;
     }
     case WM_DRAWITEM:{
@@ -140,8 +141,8 @@ inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         if(idx<8){
             Icon(dc,glyphs[idx],D(9),D(13),D(18),active?Accent():Fg());
             Text(dc,Label(idx),RECT{D(34),D(3),r.right-D(6),D(25)},font,Fg(),DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
-            Text(dc,id==pauseAction?(state.paused?L"已暂停":L"展示中"):(active?L"开启":L"关闭"),RECT{D(34),D(24),r.right-D(6),r.bottom-D(3)},smallFont,active&&!state.contrast?Accent():Muted(),DT_SINGLELINE|DT_VCENTER);
-        }else {Icon(dc,glyphs[idx],D(12),D(9),D(18),Fg());r.left+=D(26);Text(dc,labels[idx],r,font,Fg(),DT_SINGLELINE|DT_CENTER|DT_VCENTER);}
+            Text(dc,id==pauseAction?(state.paused?nagi::i18n::T(L"已暂停"):nagi::i18n::T(L"展示中")):(active?nagi::i18n::T(L"开启"):nagi::i18n::T(L"关闭")),RECT{D(34),D(24),r.right-D(6),r.bottom-D(3)},smallFont,active&&!state.contrast?Accent():Muted(),DT_SINGLELINE|DT_VCENTER);
+        }else {Icon(dc,glyphs[idx],D(12),D(9),D(18),Fg());r.left+=D(26);Text(dc,nagi::i18n::T(labels[idx]),r,font,Fg(),DT_SINGLELINE|DT_CENTER|DT_VCENTER);}
         if(item->itemState&ODS_FOCUS){InflateRect(&r,-D(3),-D(3));DrawFocusRect(dc,&r);}
         return TRUE;
     }
@@ -184,7 +185,7 @@ inline void Open(HWND host){
     if(!panel){
         WNDCLASSW wc{};wc.lpfnWndProc=Proc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"NagiTrayPanel";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
         RegisterClassW(&wc);
-        panel=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_CONTROLPARENT,wc.lpszClassName,L"Nagi 管理面板",
+        panel=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_CONTROLPARENT,wc.lpszClassName,nagi::i18n::T(L"Nagi 管理面板"),
             WS_POPUP|WS_CLIPCHILDREN,center.x,center.y,320,386,nullptr,nullptr,wc.hInstance,nullptr);
         if(!panel)return;
     }
