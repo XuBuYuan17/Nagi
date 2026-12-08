@@ -13,6 +13,7 @@
 namespace nagi {
 inline constexpr UINT audio_changed = WM_APP + 1;
 inline constexpr UINT audio_device_changed = WM_APP + 2;
+inline constexpr GUID audioContext={0x5842ab91,0x4231,0x48ed,{0x94,0xf0,0x7a,0xa1,0x69,0x5a,0xe1,0x40}};
 
 class AudioEvents final : public IAudioEndpointVolumeCallback, public IMMNotificationClient {
     std::atomic<ULONG> refs_{1};
@@ -37,7 +38,7 @@ public:
         return count;
     }
     HRESULT STDMETHODCALLTYPE OnNotify(PAUDIO_VOLUME_NOTIFICATION_DATA data) override {
-        if (data) PostMessageW(hwnd_, audio_changed, 0, 0);
+        if (data && !IsEqualGUID(data->guidEventContext,audioContext)) PostMessageW(hwnd_, audio_changed, 0, 0);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole role, LPCWSTR) override {
@@ -122,18 +123,15 @@ public:
         muted = m != FALSE;
         return true;
     }
-    void Step(bool up) {
-        if (endpoint_) {
-            if (up) endpoint_->VolumeStepUp(nullptr);
-            else endpoint_->VolumeStepDown(nullptr);
-        }
+    bool Step(bool up) {
+        return endpoint_ && SUCCEEDED(up?endpoint_->VolumeStepUp(&audioContext):endpoint_->VolumeStepDown(&audioContext));
     }
-    void ToggleMute() {
-        BOOL mute = FALSE;
-        if (endpoint_ && SUCCEEDED(endpoint_->GetMute(&mute))) endpoint_->SetMute(!mute, nullptr);
+    bool ToggleMute() {
+        BOOL mute=FALSE;
+        return endpoint_ && SUCCEEDED(endpoint_->GetMute(&mute)) && SUCCEEDED(endpoint_->SetMute(!mute,&audioContext));
     }
-    void Set(float level) {
-        if (endpoint_) endpoint_->SetMasterVolumeLevelScalar(level, nullptr);
+    bool Set(float level) {
+        return endpoint_ && SUCCEEDED(endpoint_->SetMasterVolumeLevelScalar(level,&audioContext));
     }
     void Stop() {
         if (volume_registered_) endpoint_->UnregisterControlChangeNotify(events_.Get());
