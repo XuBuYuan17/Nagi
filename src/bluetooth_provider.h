@@ -52,7 +52,9 @@ public:
         try{
             using namespace winrt::Windows::Devices::Enumeration;
             using namespace winrt::Windows::Devices::Bluetooth;
-            const auto selector=L"("+BluetoothDevice::GetDeviceSelectorFromPairingState(true)+L") OR ("+BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)+L")";
+            const auto classic=BluetoothDevice::GetDeviceSelectorFromPairingState(true);
+            const auto le=BluetoothLEDevice::GetDeviceSelectorFromPairingState(true);
+            const winrt::hstring selector{std::wstring(L"(")+classic.c_str()+L") OR ("+le.c_str()+L")"};
             std::vector<winrt::hstring> props{L"System.Devices.Aep.IsConnected"};
             watcher_=DeviceInformation::CreateWatcher(selector,props,DeviceInformationKind::AssociationEndpoint);
             shared_=std::make_shared<Shared>();shared_->hwnd=hwnd;
