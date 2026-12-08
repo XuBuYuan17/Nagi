@@ -5,6 +5,7 @@
 #include <winrt/Windows.Media.Control.h>
 #include <winrt/Windows.Data.Json.h>
 #include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
@@ -22,6 +23,14 @@ struct MediaState {
     std::wstring app, title, artist, lyric;
     std::vector<std::wstring> next;
     bool playing = false, toggle = false, previous = false, skip = false;
+    long long positionMs = 0, durationMs = 0;
+    bool timelineValid = false;
+    std::chrono::steady_clock::time_point sampled{};
+    long long PositionMs() const {
+        if (!timelineValid) return 0;
+        const auto elapsed = playing ? std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-sampled).count() : 0LL;
+        return std::clamp(positionMs+elapsed,0LL,durationMs);
+    }
     bool operator==(const MediaState&) const = default;
 };
 enum class MediaAction { toggle, previous, next };
@@ -87,9 +96,11 @@ class MediaProvider {
         try {
             auto manager = Manager::RequestAsync().get();
             auto managerRevoker = manager.CurrentSessionChanged(winrt::auto_revoke,wake);
+            auto sessionsRevoker = manager.SessionsChanged(winrt::auto_revoke,wake);
             Session bound{nullptr};
             Session::MediaPropertiesChanged_revoker propsRevoker;
             Session::PlaybackInfoChanged_revoker playbackRevoker;
+            Session::TimelinePropertiesChanged_revoker timelineRevoker;
             MediaState base;
             while (true) {
                 bool dirty;
@@ -105,18 +116,26 @@ class MediaProvider {
                     if (dirty || !commands.empty()) {
                         auto current=manager.GetCurrentSession();
                         if (current != bound) {
-                            propsRevoker.revoke(); playbackRevoker.revoke();
+                            propsRevoker.revoke(); playbackRevoker.revoke(); timelineRevoker.revoke();
                             bound=current; commands.clear();
                             if (bound) {
                                 propsRevoker=bound.MediaPropertiesChanged(winrt::auto_revoke,wake);
                                 playbackRevoker=bound.PlaybackInfoChanged(winrt::auto_revoke,wake);
+                                timelineRevoker=bound.TimelinePropertiesChanged(winrt::auto_revoke,wake);
                             }
                         }
                         if (bound) {
                             for (auto action : commands) {
-                                if (action==MediaAction::toggle && base.toggle) bound.TryTogglePlayPauseAsync().get();
-                                if (action==MediaAction::previous && base.previous) bound.TrySkipPreviousAsync().get();
-                                if (action==MediaAction::next && base.skip) bound.TrySkipNextAsync().get();
+                                auto info=bound.GetPlaybackInfo();
+                                if (!info || !info.Controls()) continue;
+                                const auto controls=info.Controls();
+                                if (action==MediaAction::toggle) {
+                                    if (controls.IsPlayPauseToggleEnabled()) bound.TryTogglePlayPauseAsync().get();
+                                    else if (info.PlaybackStatus()==Status::Playing && controls.IsPauseEnabled()) bound.TryPauseAsync().get();
+                                    else if (info.PlaybackStatus()!=Status::Playing && controls.IsPlayEnabled()) bound.TryPlayAsync().get();
+                                }
+                                if (action==MediaAction::previous && controls.IsPreviousEnabled()) bound.TrySkipPreviousAsync().get();
+                                if (action==MediaAction::next && controls.IsNextEnabled()) bound.TrySkipNextAsync().get();
                             }
                             auto props=bound.TryGetMediaPropertiesAsync().get();
                             auto info=bound.GetPlaybackInfo();
@@ -128,6 +147,25 @@ class MediaProvider {
                                 auto c=info.Controls();
                                 if (c) { base.toggle=c.IsPlayPauseToggleEnabled() || (base.playing ? c.IsPauseEnabled() : c.IsPlayEnabled());
                                     base.previous=c.IsPreviousEnabled(); base.skip=c.IsNextEnabled(); }
+                            }
+                            auto timeline=bound.GetTimelineProperties();
+                            if (timeline) {
+                                const auto start=timeline.StartTime();
+                                const auto end=timeline.EndTime();
+                                const auto position=timeline.Position();
+                                base.durationMs=std::chrono::duration_cast<std::chrono::milliseconds>(end-start).count();
+                                if (base.durationMs>0) {
+                                    base.positionMs=std::clamp(static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(position-start).count()),0LL,base.durationMs);
+                                    // Extrapolate only where the player supplies a valid timeline.
+                                    if (base.playing) {
+                                        const auto updated=timeline.LastUpdatedTime();
+                                        const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(winrt::clock::now()-updated).count();
+                                        if (age>=0 && age<base.durationMs)
+                                            base.positionMs=std::min(base.durationMs,base.positionMs+age);
+                                    }
+                                    base.sampled=std::chrono::steady_clock::now();
+                                    base.timelineValid=true;
+                                }
                             }
                         } else base={};
                     }
