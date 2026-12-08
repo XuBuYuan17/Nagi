@@ -11,6 +11,7 @@
 #include <fstream>
 #include <dbt.h>
 #include <cstring>
+#include <cstddef>
 #include "audio_provider.h"
 #include "media_provider.h"
 #include "tray_panel.h"
@@ -390,14 +391,15 @@ static void ShowActivity(HWND hwnd,const std::wstring& text) {
     SetTimer(hwnd,hideTimer,1900,nullptr);
 }
 static bool ConfigureLockHints(HWND hwnd,bool enabled) {
-    RAWINPUTDEVICE device{1,6,enabled?RIDEV_INPUTSINK:RIDEV_REMOVE,enabled?hwnd:nullptr};
+    RAWINPUTDEVICE device{1,6,static_cast<DWORD>(enabled?RIDEV_INPUTSINK:RIDEV_REMOVE),enabled?hwnd:nullptr};
     if(!RegisterRawInputDevices(&device,1,sizeof(device)))return false;
     rawRegistered=enabled;return true;
 }
 static void OnRawInput(HWND hwnd,HRAWINPUT handle) {
     if(!rawRegistered || !lockHints || paused)return;
     RAWINPUT input{};UINT bytes=sizeof(input);
-    if(GetRawInputData(handle,RID_INPUT,&input,&bytes,sizeof(RAWINPUTHEADER))!=sizeof(RAWINPUT) ||
+    const UINT read=GetRawInputData(handle,RID_INPUT,&input,&bytes,sizeof(RAWINPUTHEADER));
+    if(read==static_cast<UINT>(-1) || read<offsetof(RAWINPUT,data)+sizeof(RAWKEYBOARD) ||
        input.header.dwType!=RIM_TYPEKEYBOARD || !(input.data.keyboard.Flags&RI_KEY_BREAK))return;
     // Only show key-release events for three lock keys; never retain or transmit input.
     switch(input.data.keyboard.VKey) {
@@ -556,6 +558,8 @@ static void ShowDiagnostics(HWND hwnd) {
     report+=L"\nStartup registered for this executable: ";report+=yes(nagi::background::StartupEnabled());
     report+=L"\nCtrl+Alt+N registered: ";report+=yes(panelShortcut);
     report+=L"\nDPI: "+std::to_wstring(GetDpiForWindow(hwnd));
+    report+=L"\nLock-key event registration: ";report+=yes(rawRegistered);
+    report+=L"\nUSB event registration: ";report+=yes(usbNotify!=nullptr);
     report+=L"\n\nLocal status only. No history or network upload.";
     MessageBoxW(hwnd,report.c_str(),L"Nagi diagnostics",MB_OK|MB_ICONINFORMATION);
 }
