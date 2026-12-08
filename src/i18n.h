@@ -133,7 +133,7 @@ inline constexpr std::pair<std::wstring_view,const wchar_t*> strings[]={
     {L"内屏亮度 +10%",L"Internal brightness +10%"},
     {L"仅单一活动 WMI 屏幕",L"Only one active WMI display"},
     {L"内屏亮度 -10%",L"Internal brightness -10%"},
-    {L"Nagi · 凪  v0.16.0",L"Nagi · v0.16.0"},
+    {L"Nagi · 凪  v0.17.0",L"Nagi · v0.17.0"},
     {L"安静存在，恰时响应。",L"A quiet companion for Windows."},
     {L"无法更新开机启动设置。",L"Unable to update startup registration."},
     {L"允许 Nagi 在本地展示 Windows 新通知？默认只显示应用名称，不改变系统通知。",L"Allow local notification mirroring? By default only the app name is shown. Windows notifications remain unchanged."},
