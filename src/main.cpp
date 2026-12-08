@@ -349,7 +349,7 @@ static void Reveal(HWND hwnd) {
 }
 static void ShowMusic(HWND hwnd) {
     KillTimer(hwnd,progressTimer);
-    if (paused && trayReady) return;
+    if ((paused || sessionLocked) && trayReady) return;
     if (volumeOverlay || powerOverlay || brightnessOverlay || activityOverlay) return;
     if (!showMusicEnabled || music.title.empty()) {
         expanded=false;
@@ -363,17 +363,17 @@ static void ShowMusic(HWND hwnd) {
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 static void ShowFlyout(HWND hwnd) {
-    if(paused && trayReady)return;
+    if((paused || sessionLocked) && trayReady)return;
     volumeOverlay=true; powerOverlay=false; brightnessOverlay=false; activityOverlay=false;ClearNotification();
     KillTimer(hwnd,progressTimer);
     hasAudio = audio.Read(volume, muted);
     Position(hwnd);
     Reveal(hwnd);
     InvalidateRect(hwnd, nullptr, FALSE);
-    if (trayReady) SetTimer(hwnd, hideTimer, 2200, nullptr);
+    if (trayReady && !SetTimer(hwnd,hideTimer,2200,nullptr)) { volumeOverlay=false;ShowMusic(hwnd); }
 }
 static void ShowPower(HWND hwnd) {
-    if(paused && trayReady)return;
+    if((paused || sessionLocked) && trayReady)return;
     if (!GetSystemPowerStatus(&powerStatus)) return;
     powerKnown=true; powerOverlay=true; volumeOverlay=false; brightnessOverlay=false; activityOverlay=false;ClearNotification();
     KillTimer(hwnd,progressTimer);
@@ -399,14 +399,14 @@ static void ObserveBrightness(HWND hwnd, LPARAM param) {
     if (value>100) return;
     const bool changed=brightnessKnown && value!=brightness;
     brightness=value; brightnessKnown=true;
-    if (!changed || paused || !showBrightnessEnabled || volumeOverlay || powerOverlay) return;
+    if (!changed || paused || sessionLocked || !showBrightnessEnabled || volumeOverlay || powerOverlay) return;
     brightnessOverlay=true;activityOverlay=false;ClearNotification();
     KillTimer(hwnd,progressTimer);
     Position(hwnd); Reveal(hwnd); InvalidateRect(hwnd,nullptr,FALSE);
     if (trayReady) SetTimer(hwnd,hideTimer,2200,nullptr);
 }
 static void ShowActivity(HWND hwnd,const std::wstring& text) {
-    if(paused || !trayReady || volumeOverlay || powerOverlay || brightnessOverlay)return;
+    if(paused || sessionLocked || !trayReady || volumeOverlay || powerOverlay || brightnessOverlay)return;
     if(notificationOverlay)return;
     activityText=text;activityOverlay=true;
     KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);
@@ -860,14 +860,18 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         return 0;
     }
     case WM_WTSSESSION_CHANGE:
-        if(w==WTS_SESSION_LOCK||w==WTS_SESSION_LOGOFF||w==WTS_CONSOLE_DISCONNECT||w==WTS_REMOTE_DISCONNECT){sessionLocked=true;DisableHotkeys(hwnd);DismissNotification(hwnd);UpdateTrayPanel();}
-        else if(w==WTS_SESSION_UNLOCK)sessionLocked=false;
+        if(w==WTS_SESSION_LOCK||w==WTS_SESSION_LOGOFF||w==WTS_CONSOLE_DISCONNECT||w==WTS_REMOTE_DISCONNECT){
+            sessionLocked=true;DisableHotkeys(hwnd);
+            volumeOverlay=powerOverlay=brightnessOverlay=activityOverlay=false;ClearNotification();
+            KillTimer(hwnd,hideTimer);KillTimer(hwnd,progressTimer);KillTimer(hwnd,desktopTimer);
+            ShowWindow(hwnd,SW_HIDE);nagi::tray::Hide();
+        } else if(w==WTS_SESSION_UNLOCK){sessionLocked=false;ShowMusic(hwnd);}
         return 0;
     case nagi::brightness_result:
         brightnessControl.Complete();
         if(w) {
             brightness=static_cast<DWORD>(l);brightnessKnown=true;
-            if(!paused){volumeOverlay=powerOverlay=activityOverlay=false;ClearNotification();brightnessOverlay=true;KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);if(trayReady)SetTimer(hwnd,hideTimer,2200,nullptr);}
+            if(!paused&&!sessionLocked){volumeOverlay=powerOverlay=activityOverlay=false;ClearNotification();brightnessOverlay=true;KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);if(trayReady)SetTimer(hwnd,hideTimer,2200,nullptr);}
         } else if(!paused)MessageBoxW(hwnd,L"This display does not expose a usable DDC/CI brightness control. Use Windows display settings.",L"Nagi",MB_OK|MB_ICONINFORMATION);
         return 0;
     case WM_INPUT:
