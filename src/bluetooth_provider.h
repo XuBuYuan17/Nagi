@@ -15,7 +15,7 @@ namespace nagi {
 inline constexpr UINT bluetooth_changed=WM_APP+26;
 class BluetoothProvider {
     using Watcher=winrt::Windows::Devices::Enumeration::DeviceWatcher;
-    struct Device {std::wstring name;std::optional<bool> connected;};
+    struct Device {std::wstring name;std::optional<bool> connected;std::optional<unsigned> battery;};
     struct Shared {
         std::mutex mutex; HWND hwnd=nullptr;
         bool active=true,ready=false,failed=false;
@@ -37,6 +37,17 @@ class BluetoothProvider {
     Watcher::Removed_revoker removed_;
     Watcher::EnumerationCompleted_revoker completed_;
     Watcher::Stopped_revoker stopped_;
+    static void ReadBattery(Device& device,const winrt::Windows::Foundation::Collections::IMapView<winrt::hstring,winrt::Windows::Foundation::IInspectable>& p){
+        try{
+            constexpr wchar_t key[]=L"System.Devices.BatteryLife";
+            if(!p.HasKey(key))return;
+            auto value=p.Lookup(key).try_as<winrt::Windows::Foundation::IPropertyValue>();
+            unsigned n=101;
+            if(value && value.Type()==winrt::Windows::Foundation::PropertyType::UInt8)n=value.GetUInt8();
+            if(value && value.Type()==winrt::Windows::Foundation::PropertyType::UInt32)n=value.GetUInt32();
+            device.battery=n<=100?std::optional<unsigned>(n):std::nullopt;
+        }catch(...){device.battery.reset();}
+    }
     static std::optional<bool> Connection(const winrt::Windows::Foundation::Collections::IMapView<winrt::hstring,winrt::Windows::Foundation::IInspectable>& p){
         constexpr wchar_t key[]=L"System.Devices.Aep.IsConnected";
         try{if(p.HasKey(key))return winrt::unbox_value<bool>(p.Lookup(key));}catch(...){}
@@ -55,18 +66,18 @@ public:
             const auto classic=BluetoothDevice::GetDeviceSelectorFromPairingState(true);
             const auto le=BluetoothLEDevice::GetDeviceSelectorFromPairingState(true);
             const winrt::hstring selector{std::wstring(L"(")+classic.c_str()+L") OR ("+le.c_str()+L")"};
-            std::vector<winrt::hstring> props{L"System.Devices.Aep.IsConnected"};
+            std::vector<winrt::hstring> props{L"System.Devices.Aep.IsConnected",L"System.Devices.BatteryLife"};
             watcher_=DeviceInformation::CreateWatcher(selector,props,DeviceInformationKind::AssociationEndpoint);
             shared_=std::make_shared<Shared>();shared_->hwnd=hwnd;
             auto s=shared_;
             added_=watcher_.Added(winrt::auto_revoke,[s](auto const&,DeviceInformation const& d){
                 try{std::lock_guard lock(s->mutex);if(!s->active)return;
-                    auto& item=s->devices[d.Id().c_str()];item.name=d.Name().c_str();s->Changed(item,Connection(d.Properties()));
+                    auto& item=s->devices[d.Id().c_str()];item.name=d.Name().c_str();ReadBattery(item,d.Properties());s->Changed(item,Connection(d.Properties()));
                 }catch(...){}
             });
             updated_=watcher_.Updated(winrt::auto_revoke,[s](auto const&,DeviceInformationUpdate const& d){
                 try{std::lock_guard lock(s->mutex);if(!s->active)return;
-                    auto it=s->devices.find(d.Id().c_str());if(it!=s->devices.end())s->Changed(it->second,Connection(d.Properties()));
+                    auto it=s->devices.find(d.Id().c_str());if(it!=s->devices.end()){ReadBattery(it->second,d.Properties());s->Changed(it->second,Connection(d.Properties()));}
                 }catch(...){}
             });
             removed_=watcher_.Removed(winrt::auto_revoke,[s](auto const&,DeviceInformationUpdate const& d){
@@ -89,7 +100,7 @@ public:
     std::vector<std::wstring> Connected()const {
         std::vector<std::wstring> result;if(!shared_)return result;
         std::lock_guard lock(shared_->mutex);
-        for(const auto& [id,d]:shared_->devices)if(d.connected.value_or(false)&&!d.name.empty()&&result.size()<32)result.push_back(d.name);
+        for(const auto& [id,d]:shared_->devices)if(d.connected.value_or(false)&&!d.name.empty()&&result.size()<32)result.push_back(d.name+(d.battery?L" · 电量 "+std::to_wstring(*d.battery)+L"%":L" · 电量未知"));
         return result;
     }
     void Stop(){
