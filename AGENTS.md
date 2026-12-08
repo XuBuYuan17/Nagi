@@ -39,3 +39,9 @@
 
 ## Product acceptance
 - Prefer finishing and verifying existing features over adding new ones. Keep user-facing settings consistent with actual supported behavior. Do not mark hardware, notification identity, ZTMusic sender, native OSD replacement or performance as verified based only on CI. Keep default opaque rendering and no extra runtime frameworks until measured evidence supports changes.
+
+## Fluent interaction quality
+
+- Treat WinUI 3 Gallery / Fluent 2 as the visual and motion reference, not a requirement to import the Windows App SDK. Prefer meaningful spacing, typography, clear control states and native accessibility over decoration.
+- Include pointer hover, press, focus, disabled, checked and drag states wherever applicable. Keep hit targets consistent with visuals and never fire a click from release alone when the pointer was not pressed on that control.
+- Use bounded, interruptible transitions with system animation / high contrast settings respected; no idle render loop. Test actual desktop DPI, theme and input before claiming visual polish is finished.
