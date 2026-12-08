@@ -416,7 +416,7 @@ static void ShowNotification(HWND hwnd,nagi::NotificationProvider::Item item) {
     if(IsFullscreen(hwnd))return;
     notificationItem=std::move(item);notificationOverlay=true;activityOverlay=true;
     KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);
-    SetTimer(hwnd,hideTimer,4500,nullptr);
+    if(suppressed || !SetTimer(hwnd,hideTimer,4500,nullptr)){ClearNotification();activityOverlay=false;ShowMusic(hwnd);}
 }
 static bool ConfigureLockHints(HWND hwnd,bool enabled) {
     RAWINPUTDEVICE device{1,6,static_cast<DWORD>(enabled?RIDEV_INPUTSINK:RIDEV_REMOVE),enabled?hwnd:nullptr};
@@ -647,6 +647,7 @@ static void ExecuteCommand(HWND hwnd,UINT command) {
         break;
     case previewId:
         if(!notificationPreview && !sessionEvents){MessageBoxW(hwnd,L"Session privacy events are unavailable. Text previews remain disabled.",L"Nagi",MB_OK|MB_ICONINFORMATION);break;}
+        if(!notificationPreview && MessageBoxW(hwnd,L"Notification text may contain private messages or verification codes. Enable previews on the desktop?",L"Nagi",MB_YESNO|MB_ICONWARNING)!=IDYES)break;
         notificationPreview=!notificationPreview;SaveSetting(hwnd,L"notification_preview",notificationPreview);DismissNotification(hwnd);break;
     case notificationSettingsId: OpenSystemSettings(hwnd,L"ms-settings:notifications");break;
     case notificationDemoId: ShowNotification(hwnd,{L"Nagi · preview",L"Notification preview",L"Sample only — not a real system message"});break;
@@ -811,7 +812,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     }
     case WM_WTSSESSION_CHANGE:
         if(w==WTS_SESSION_LOCK||w==WTS_SESSION_LOGOFF||w==WTS_CONSOLE_DISCONNECT||w==WTS_REMOTE_DISCONNECT){sessionLocked=true;DismissNotification(hwnd);}
-        else if(w==WTS_SESSION_UNLOCK||w==WTS_CONSOLE_CONNECT||w==WTS_REMOTE_CONNECT)sessionLocked=false;
+        else if(w==WTS_SESSION_UNLOCK)sessionLocked=false;
         return 0;
     case nagi::brightness_result:
         brightnessControl.Complete();
@@ -867,7 +868,10 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         else if (w == progressTimer && MusicVisible() && expanded && !suppressed) InvalidateRect(hwnd,nullptr,FALSE);
         else if (w == desktopTimer) {
             const bool hide=IsFullscreen(hwnd);
-            if (hide && !suppressed) { suppressed=true; KillTimer(hwnd,progressTimer); ShowWindow(hwnd,SW_HIDE); }
+            if (hide && !suppressed) {
+                if(notificationOverlay){DismissNotification(hwnd);}
+                suppressed=true; KillTimer(hwnd,progressTimer); ShowWindow(hwnd,SW_HIDE);
+            }
             else if (!hide && suppressed) {
                 suppressed=false;
                 if (volumeOverlay || powerOverlay || brightnessOverlay || activityOverlay) Reveal(hwnd); else ShowMusic(hwnd);
