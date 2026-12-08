@@ -8,7 +8,7 @@ target_compile_definitions(Nagi PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOM
 target_link_libraries(Nagi PRIVATE user32 gdi32 d2d1 dwrite ole32 shell32 advapi32 windowsapp windowscodecs dwmapi dxva2 uuid wtsapi32)
 if(MSVC)
   set_property(TARGET Nagi PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-  target_compile_options(Nagi PRIVATE /W4 /utf-8)
+  target_compile_options(Nagi PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
 endif()
 enable_testing()
 add_test(NAME smoke COMMAND Nagi --smoke-test)
