@@ -72,13 +72,16 @@ static bool startupEnabled=false;
 static ULONGLONG pauseDeadline=0, overlayDeadline=0;
 static bool progressArmed=false,desktopArmed=false;
 static bool draggingVolume=false,draggingSeek=false;
+static ULONGLONG resizeStart=0;
+static RECT resizeFrom{},resizeTo{};
+static bool animateResize=false;
 static float seekFraction=0;
 static std::wstring seekTrack;
 static int islandWidth=340,islandMargin=10,lyricSize=13;
 static bool reduceMotion=false;
 static ComPtr<IDWriteTextFormat> lyricFormat;
 constexpr UINT trayMessage = WM_APP + 3;
-constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3, pauseTimer = 4;
+constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3, pauseTimer = 4, resizeTimer=5;
 constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, lockId=23, usbId=24, soundSettingsId=25, brightnessUpId=26, brightnessDownId=27, displaySettingsId=28, bluetoothSettingsId=29, outputsId=31, notificationId=32, previewId=33, notificationSettingsId=34, notificationDemoId=35, systemAudioId=36, mirrorAudioId=37, openPanelId=38, settingsId=39, widthId=40, marginId=41, fontId=42, motionId=43, playerBaseId = 200;
 constexpr int upKey = 101, downKey = 102, muteKey = 103, panelKey=104;
 
@@ -139,6 +142,28 @@ static void Icon(nagi::visual::Glyph glyph,float x,float y,float size,D2D1_COLOR
         target->DrawLine(D2D1::Point2F(x+a*scale,y+b*scale),D2D1::Point2F(x+d*scale,y+e*scale),brush.Get(),1.6f);
     });
 }
+static void ApplyBounds(HWND hwnd,const RECT& bounds){
+    const int x=bounds.left,y=bounds.top,width=bounds.right-bounds.left,height=bounds.bottom-bounds.top;
+    RECT old{}; GetWindowRect(hwnd,&old);
+    if (old.left!=x || old.top!=y || old.right-old.left!=width || old.bottom-old.top!=height)
+        SetWindowPos(hwnd,HWND_TOPMOST,x,y,width,height,SWP_NOACTIVATE);
+    RECT rc{}; GetClientRect(hwnd,&rc);
+    const int diameter=MulDiv(16,GetDpiForWindow(hwnd),96);
+    static int regionW=-1,regionH=-1,regionD=-1;
+    if (regionW!=rc.right || regionH!=rc.bottom || regionD!=diameter) {
+        HRGN region=CreateRoundRectRgn(0,0,rc.right+1,rc.bottom+1,diameter,diameter);
+        if (region) {
+            if (SetWindowRgn(hwnd,region,TRUE)) { regionW=rc.right; regionH=rc.bottom; regionD=diameter; }
+            else DeleteObject(region);
+        }
+    }
+
+}
+static void StopResize(HWND hwnd,bool finish){
+    if(!resizeStart)return;
+    KillTimer(hwnd,resizeTimer);resizeStart=0;
+    if(finish)ApplyBounds(hwnd,resizeTo);
+}
 static void Position(HWND hwnd) {
     POINT cursor{};
     GetCursorPos(&cursor);
@@ -161,20 +186,18 @@ static void Position(HWND hwnd) {
     const int x=work.left+(work.right-work.left-width)/2;
     const int inset=std::min(margin,static_cast<int>(work.bottom-work.top-height));
     const int y=bottomAnchor?work.bottom-height-inset:work.top+inset;
-    RECT old{}; GetWindowRect(hwnd,&old);
-    if (old.left!=x || old.top!=y || old.right-old.left!=width || old.bottom-old.top!=height)
-        SetWindowPos(hwnd,HWND_TOPMOST,x,y,width,height,SWP_NOACTIVATE);
-    RECT rc{}; GetClientRect(hwnd,&rc);
-    const int diameter=MulDiv(16,GetDpiForWindow(hwnd),96);
-    static int regionW=-1,regionH=-1,regionD=-1;
-    if (regionW!=rc.right || regionH!=rc.bottom || regionD!=diameter) {
-        HRGN region=CreateRoundRectRgn(0,0,rc.right+1,rc.bottom+1,diameter,diameter);
-        if (region) {
-            if (SetWindowRgn(hwnd,region,TRUE)) { regionW=rc.right; regionH=rc.bottom; regionD=diameter; }
-            else DeleteObject(region);
-        }
+    const RECT desired{x,y,x+width,y+height};
+    if(resizeStart && EqualRect(&desired,&resizeTo))return;
+    StopResize(hwnd,false);
+    RECT current{};GetWindowRect(hwnd,&current);
+    if(animateResize && nagi::visual::palette.motion && IsWindowVisible(hwnd) && current.right-current.left==width && !EqualRect(&current,&desired)){
+        resizeFrom=current;resizeTo=desired;resizeStart=GetTickCount64();
+        if(SetTimer(hwnd,resizeTimer,15,nullptr))return;
+        resizeStart=0;
     }
+    ApplyBounds(hwnd,desired);
 }
+
 static bool InitGraphics() {
     return SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf()))
         && SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
@@ -404,7 +427,7 @@ static void ShowMusic(HWND hwnd) {
     if ((paused || sessionLocked) && trayReady) {ProgressTimer(hwnd,false);return;}
     if (HasOverlay()) {ProgressTimer(hwnd,false);return;}
     if (!showMusicEnabled || music.title.empty()) {
-        expanded=false;ProgressTimer(hwnd,false);
+        StopResize(hwnd,false);expanded=false;ProgressTimer(hwnd,false);
         if (trayReady) { DesktopTimer(hwnd,false); suppressed=false; ShowWindow(hwnd,SW_HIDE); }
         else { Position(hwnd); InvalidateRect(hwnd,nullptr,FALSE); }
         return;
@@ -631,7 +654,7 @@ static void ToggleZTBridge(HWND hwnd) {
 }
 static void SetPaused(HWND hwnd,bool value,unsigned minutes=0) {
     if(value && !trayReady)return;
-    paused=value;pauseDeadline=0;StopDrag(hwnd);
+    paused=value;pauseDeadline=0;StopDrag(hwnd);StopResize(hwnd,false);
     KillTimer(hwnd,pauseTimer);CancelOverlayTimer(hwnd);ProgressTimer(hwnd,false);DesktopTimer(hwnd,false);
     SetOverlay(Overlay::none);suppressed=false;
     if(paused) {
@@ -971,7 +994,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     }
     case WM_WTSSESSION_CHANGE:
         if(w==WTS_SESSION_LOCK||w==WTS_SESSION_LOGOFF||w==WTS_CONSOLE_DISCONNECT||w==WTS_REMOTE_DISCONNECT){
-            sessionLocked=true;StopDrag(hwnd);DisableHotkeys(hwnd);
+            sessionLocked=true;StopDrag(hwnd);StopResize(hwnd,false);DisableHotkeys(hwnd);
             SetOverlay(Overlay::none);
             CancelOverlayTimer(hwnd);ProgressTimer(hwnd,false);DesktopTimer(hwnd,false);
             ShowWindow(hwnd,SW_HIDE);nagi::tray::Hide();if(nagi::settings_ui::window)ShowWindow(nagi::settings_ui::window,SW_HIDE);
@@ -1011,7 +1034,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         }
         InvalidateRect(hwnd,nullptr,FALSE); return 0;
     case WM_DPICHANGED:
-        ResetTarget(); Position(hwnd);
+        StopResize(hwnd,false);ResetTarget(); Position(hwnd);
         InvalidateRect(hwnd,nullptr,FALSE); return 0;
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
@@ -1022,6 +1045,15 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         if (IsWindowVisible(hwnd)) Position(hwnd);
         InvalidateRect(hwnd,nullptr,FALSE); return 0;
     case WM_TIMER:
+        if(w==resizeTimer){
+            if(!resizeStart)return 0;
+            if(!IsWindowVisible(hwnd)||!MusicVisible()){StopResize(hwnd,true);return 0;}
+            const double t=std::min(1.,(GetTickCount64()-resizeStart)/140.);
+            const double e=1.-(1.-t)*(1.-t);
+            auto lerp=[&](LONG a,LONG b){return static_cast<LONG>(std::lround(a+(b-a)*e));};
+            const RECT step{lerp(resizeFrom.left,resizeTo.left),lerp(resizeFrom.top,resizeTo.top),lerp(resizeFrom.right,resizeTo.right),lerp(resizeFrom.bottom,resizeTo.bottom)};
+            ApplyBounds(hwnd,step);if(t>=1.)StopResize(hwnd,true);return 0;
+        }
         if(w==pauseTimer) {
             const auto now=GetTickCount64();
             if(paused && pauseDeadline) {
@@ -1042,7 +1074,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
             const bool hide=IsFullscreen(hwnd);
             if(hotkeys&&!CanTakeOver(hwnd)){DisableHotkeys(hwnd);UpdateTrayPanel();}
             if (hide && !suppressed) {
-                StopDrag(hwnd);
+                StopDrag(hwnd);StopResize(hwnd,true);
                 if((overlay==Overlay::notification)){DismissNotification(hwnd);}
                 suppressed=true; ProgressTimer(hwnd,false); ShowWindow(hwnd,SW_HIDE);
             }
@@ -1056,6 +1088,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         if (MusicVisible() || (overlay==Overlay::power) || (overlay==Overlay::brightness) || (overlay==Overlay::activity || overlay==Overlay::notification)) return 0;
         audio.Step(GET_WHEEL_DELTA_WPARAM(w)>0); ShowFlyout(hwnd); return 0;
     case WM_LBUTTONDOWN:{
+        if(resizeStart)return 0;
         const float scale=GetDpiForWindow(hwnd)/96.f;
         const int x=GET_X_LPARAM(l);const float dx=x/scale,dy=GET_Y_LPARAM(l)/scale;
         RECT rc{};GetClientRect(hwnd,&rc);const float width=rc.right/scale;
@@ -1076,6 +1109,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     case WM_CANCELMODE:
         StopDrag(hwnd);InvalidateRect(hwnd,nullptr,FALSE);return 0;
     case WM_LBUTTONUP: {
+        if(resizeStart)return 0;
         const int x = GET_X_LPARAM(l);
         if(draggingVolume){if(overlay==Overlay::volume){SetFromPointer(hwnd,x);StopDrag(hwnd);ShowFlyout(hwnd);}else StopDrag(hwnd);return 0;}
         if(draggingSeek){
@@ -1090,8 +1124,8 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
             const float dx=x/scale, dy=GET_Y_LPARAM(l)/scale;
             RECT bounds{}; GetClientRect(hwnd,&bounds);
             const float width=bounds.right/scale;
-            if (!expanded) { expanded=true; ShowMusic(hwnd); }
-            else if (dy<52 && dx>width-44) { expanded=false; ShowMusic(hwnd); }
+            if (!expanded) { expanded=true; animateResize=true;ShowMusic(hwnd);animateResize=false; }
+            else if (dy<52 && dx>width-44) { expanded=false;animateResize=true;ShowMusic(hwnd);animateResize=false; }
             else if (dy>=90 && dy<=106 && dx>=12 && dx<=width-12 && width>24 && music.timelineValid && music.seek) {
                 const auto fraction=std::clamp((dx-12)/(width-24),0.f,1.f);
                 media.Command(nagi::MediaAction::seek,static_cast<long long>(music.durationMs*fraction));
@@ -1122,7 +1156,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         return 0;
     }
     case WM_DESTROY:
-        StopDrag(hwnd);
+        StopDrag(hwnd);StopResize(hwnd,false);
         DisableHotkeys(hwnd);takeoverHost=nullptr;
         nagi::settings_ui::Destroy();nagi::tray::Destroy();notifications.Stop();SetOverlay(Overlay::none);
         if(sessionEvents)WTSUnRegisterSessionNotification(hwnd);
