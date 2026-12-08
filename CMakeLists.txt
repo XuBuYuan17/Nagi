@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.24)
-project(Nagi VERSION 0.9.0 LANGUAGES CXX)
+project(Nagi VERSION 0.10.0 LANGUAGES CXX)
 
 add_executable(Nagi WIN32 src/main.cpp)
 target_compile_features(Nagi PRIVATE cxx_std_20)
 target_compile_definitions(Nagi PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
-target_link_libraries(Nagi PRIVATE user32 gdi32 d2d1 dwrite ole32 shell32 advapi32 windowsapp windowscodecs dwmapi)
+target_link_libraries(Nagi PRIVATE user32 gdi32 d2d1 dwrite ole32 shell32 advapi32 windowsapp windowscodecs dwmapi dxva2 uuid)
 if(MSVC)
   set_property(TARGET Nagi PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   target_compile_options(Nagi PRIVATE /W4 /utf-8)
