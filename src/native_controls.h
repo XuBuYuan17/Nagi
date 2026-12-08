@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <new>
+#include <string>
 #include "visual_theme.h"
 
 namespace nagi::controls {
@@ -15,6 +16,7 @@ inline COLORREF Mix(COLORREF a,COLORREF b,float t){
     return RGB(c(GetRValue(a),GetRValue(b)),c(GetGValue(a),GetGValue(b)),c(GetBValue(a),GetBValue(b)));
 }
 struct Motion {float from=0,to=0,value=0;ULONGLONG start=0;};
+struct ControlState {Motion hover,sw;bool switchKnown=false;};
 inline constexpr UINT_PTR subclassId=17;
 inline void Advance(Motion& m){
     if(!m.start)return;
@@ -31,33 +33,45 @@ inline void Target(HWND hwnd,Motion& m,float value){
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 inline LRESULT CALLBACK Subclass(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data){
-    auto& m=*reinterpret_cast<Motion*>(data);
+    auto& state=*reinterpret_cast<ControlState*>(data);auto& m=state.hover;
     switch(msg){
     case WM_MOUSEMOVE:{TRACKMOUSEEVENT t{sizeof(t),TME_LEAVE,hwnd,0};TrackMouseEvent(&t);Target(hwnd,m,1);break;}
     case WM_MOUSELEAVE:Target(hwnd,m,0);break;
-    case WM_SHOWWINDOW:if(!w){KillTimer(hwnd,hoverTimer);m={};}break;
+    case WM_SHOWWINDOW:if(!w){KillTimer(hwnd,hoverTimer);state={};}break;
     case WM_TIMER:if(w==hoverTimer){
-        if(!visual::palette.motion||!IsWindowVisible(hwnd)){m.value=m.to;m.start=0;}else Advance(m);
-        if(!m.start)KillTimer(hwnd,hoverTimer);
+        if(!visual::palette.motion||!IsWindowVisible(hwnd)){m.value=m.to;m.start=0;state.sw.value=state.sw.to;state.sw.start=0;}else {Advance(m);Advance(state.sw);}
+        if(!m.start&&!state.sw.start)KillTimer(hwnd,hoverTimer);
         InvalidateRect(hwnd,nullptr,FALSE);return 0;
     }break;
     case WM_MOUSEWHEEL: return SendMessageW(GetParent(hwnd),msg,w,l);
     case WM_NCDESTROY:
-        KillTimer(hwnd,hoverTimer);RemoveWindowSubclass(hwnd,Subclass,id);delete &m;break;
+        KillTimer(hwnd,hoverTimer);RemoveWindowSubclass(hwnd,Subclass,id);delete &state;break;
     }
     return DefSubclassProc(hwnd,msg,w,l);
 }
 inline void Attach(HWND hwnd){
     if(!hwnd)return;
-    auto* m=new(std::nothrow) Motion;
+    auto* m=new(std::nothrow) ControlState;
     if(m&&!SetWindowSubclass(hwnd,Subclass,subclassId,reinterpret_cast<DWORD_PTR>(m)))delete m;
 }
 inline float Hover(HWND hwnd){
     DWORD_PTR data=0;
     if(!GetWindowSubclass(hwnd,Subclass,subclassId,&data))return 0;
-    auto& m=*reinterpret_cast<Motion*>(data);
+    auto& m=reinterpret_cast<ControlState*>(data)->hover;
     if(!visual::palette.motion)return m.to;
     return m.value;
+}
+inline void ResetSwitch(HWND hwnd){
+    DWORD_PTR data=0;
+    if(GetWindowSubclass(hwnd,Subclass,subclassId,&data)){auto& s=*reinterpret_cast<ControlState*>(data);s.switchKnown=false;s.sw={};}
+}
+inline float SwitchProgress(HWND hwnd,bool on){
+    DWORD_PTR data=0;if(!GetWindowSubclass(hwnd,Subclass,subclassId,&data))return on?1.f:0.f;
+    auto& s=*reinterpret_cast<ControlState*>(data);
+    const float value=on?1.f:0.f;
+    if(!s.switchKnown){s.switchKnown=true;s.sw={value,value,value,0};}
+    if(s.sw.to!=value)Target(hwnd,s.sw,value);
+    return visual::palette.motion?s.sw.value:value;
 }
 inline COLORREF Surface(HWND hwnd,bool pressed,bool active=false){
     const auto& p=visual::palette;
@@ -84,12 +98,12 @@ inline void Icon(HDC dc,visual::Glyph glyph,int x,int y,int size,COLORREF color)
         LineTo(dc,x+static_cast<int>(std::lround(c*size/24)),y+static_cast<int>(std::lround(d*size/24)));
     });SelectObject(dc,old);DeleteObject(pen);
 }
-inline void Toggle(HDC dc,RECT r,bool on,int dpi){
+inline void Toggle(HDC dc,RECT r,bool on,int dpi,float phase){
     const auto& p=visual::palette;
-    const auto fill=on?p.accent:p.track;
+    const auto fill=Mix(p.track,p.accent,phase);
     Round(dc,r,fill,on?p.accent:p.muted,r.bottom-r.top);
     const int pad=MulDiv(4,dpi,96),d=r.bottom-r.top-2*pad;
-    const int x=on?r.right-pad-d:r.left+pad;
+    const int x=r.left+pad+static_cast<int>(std::lround((r.right-r.left-2*pad-d)*phase));
     COLORREF dot=on?(visual::Luminance(p.accent)>.42?RGB(24,24,24):RGB(255,255,255)):p.fg;
     auto b=CreateSolidBrush(dot);
     if(b){auto old=SelectObject(dc,b);auto pen=SelectObject(dc,GetStockObject(NULL_PEN));Ellipse(dc,x,r.top+pad,x+d,r.bottom-pad);SelectObject(dc,pen);SelectObject(dc,old);DeleteObject(b);}
