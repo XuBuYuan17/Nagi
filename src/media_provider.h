@@ -4,6 +4,7 @@
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Media.Control.h>
 #include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Storage.Streams.h>
 #include <atomic>
 #include <algorithm>
 #include <chrono>
@@ -22,7 +23,9 @@ namespace nagi {
 inline constexpr UINT media_changed = WM_APP + 4;
 struct MediaState {
     std::wstring app, title, artist, lyric;
-    std::vector<std::wstring> next;
+    std::vector<std::wstring> next, players;
+    std::wstring selectedApp;
+    std::shared_ptr<const std::vector<uint8_t>> artwork;
     bool playing = false, toggle = false, previous = false, skip = false;
     long long positionMs = 0, durationMs = 0;
     bool timelineValid = false, seek = false;
@@ -46,6 +49,7 @@ class MediaProvider {
         std::mutex mutex;
         std::condition_variable cv;
         bool dirty = true, stop = false;
+        std::wstring preferredApp;
         std::vector<MediaCommand> commands;
         void Wake() { { std::lock_guard lock(mutex); dirty = true; } cv.notify_one(); }
     };
@@ -106,19 +110,28 @@ class MediaProvider {
             Session::PlaybackInfoChanged_revoker playbackRevoker;
             Session::TimelinePropertiesChanged_revoker timelineRevoker;
             MediaState base;
+            std::wstring artworkKey;
+            std::shared_ptr<const std::vector<uint8_t>> cachedArt;
             while (true) {
                 bool dirty;
+                std::wstring preferred;
                 std::vector<MediaCommand> commands;
                 {
                     std::unique_lock lock(signal->mutex);
                     if (base.title.empty()) signal->cv.wait(lock,[&]{return signal->dirty || signal->stop || !signal->commands.empty();});
                     else signal->cv.wait_for(lock,std::chrono::milliseconds(base.playing && local.HasLines() ? 250 : 750),[&]{return signal->dirty || signal->stop || !signal->commands.empty();});
                     if (signal->stop) break;
-                    dirty=signal->dirty; signal->dirty=false; commands.swap(signal->commands);
+                    dirty=signal->dirty; signal->dirty=false; commands.swap(signal->commands); preferred=signal->preferredApp;
                 }
                 try {
                     if (dirty || !commands.empty()) {
                         auto current=manager.GetCurrentSession();
+                        std::vector<std::wstring> players;
+                        for (auto session:manager.GetSessions()) {
+                            std::wstring id=session.SourceAppUserModelId().c_str();
+                            if (std::find(players.begin(),players.end(),id)==players.end()) players.push_back(id);
+                            if (!preferred.empty() && id==preferred) current=session;
+                        }
                         if (current != bound) {
                             propsRevoker.revoke(); playbackRevoker.revoke(); timelineRevoker.revoke();
                             bound=current; commands.clear();
@@ -149,6 +162,25 @@ class MediaProvider {
                             base={};
                             base.app=bound.SourceAppUserModelId().c_str();
                             base.title=props.Title().c_str(); base.artist=props.Artist().c_str();
+                            auto key=base.app+L"\n"+base.title+L"\n"+base.artist+L"\n"+std::wstring(props.AlbumTitle().c_str());
+                            if (key!=artworkKey) { artworkKey=key; cachedArt.reset(); }
+                            if (!cachedArt) {
+                                try {
+                                    auto thumbnail=props.Thumbnail();
+                                    if (thumbnail) {
+                                        auto stream=thumbnail.OpenReadAsync().get();
+                                        const auto bytes=stream.Size();
+                                        if (bytes>0 && bytes<=4*1024*1024) {
+                                            auto reader=winrt::Windows::Storage::Streams::DataReader(stream.GetInputStreamAt(0));
+                                            if (reader.LoadAsync(static_cast<uint32_t>(bytes)).get()==bytes) {
+                                                auto data=std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(bytes));
+                                                reader.ReadBytes(*data); cachedArt=data;
+                                            }
+                                        }
+                                    }
+                                } catch (...) {}
+                            }
+                            base.artwork=cachedArt;
                             if (info) {
                                 base.playing=info.PlaybackStatus()==Status::Playing;
                                 auto c=info.Controls();
@@ -175,7 +207,8 @@ class MediaProvider {
                                     base.timelineValid=true;
                                 }
                             }
-                        } else base={};
+                        } else { base={}; cachedArt.reset(); artworkKey.clear(); }
+                        base.players=std::move(players); base.selectedApp=preferred;
                     }
                     auto display=base; ReadBridge(display,path);
                     if (display.lyric.empty() && display.timelineValid && display.playing)
@@ -195,6 +228,10 @@ public:
         if (worker_.joinable()) worker_.join();
     }
     MediaState Read() { std::lock_guard lock(stateMutex_); return state_; }
+    void Select(std::wstring app) {
+        { std::lock_guard lock(signal_->mutex); signal_->preferredApp=std::move(app); signal_->commands.clear(); signal_->dirty=true; }
+        signal_->cv.notify_one();
+    }
     void Command(MediaAction action,long long ms=0) {
         { std::lock_guard lock(signal_->mutex); if (signal_->commands.size()<8) signal_->commands.push_back({action,ms}); }
         signal_->cv.notify_one();

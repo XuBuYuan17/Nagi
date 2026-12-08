@@ -3,6 +3,8 @@
 #include <shellapi.h>
 #include <d2d1.h>
 #include <dwrite.h>
+#include <wincodec.h>
+#include <dwmapi.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <cwchar>
@@ -15,19 +17,25 @@ static ComPtr<IDWriteFactory> writeFactory;
 static ComPtr<IDWriteTextFormat> textFormat;
 static ComPtr<ID2D1HwndRenderTarget> target;
 static ComPtr<ID2D1SolidColorBrush> brush;
+static ComPtr<IWICImagingFactory> wic;
+static ComPtr<ID2D1Bitmap> artworkBitmap;
+static std::shared_ptr<const std::vector<uint8_t>> artworkSource;
+static void ResetTarget() { artworkBitmap.Reset(); artworkSource.reset(); brush.Reset(); target.Reset(); }
 static nagi::AudioProvider audio;
 static nagi::MediaProvider media;
 static nagi::MediaState music;
 static bool expanded = false, volumeOverlay = false, powerOverlay = false;
 static SYSTEM_POWER_STATUS powerStatus{};
 static bool powerKnown=false;
+static bool avoidFullscreen=true, suppressed=false;
+static HANDLE instanceMutex=nullptr;
 static bool MusicVisible() { return !volumeOverlay && !powerOverlay && !music.title.empty(); }
 static float volume = 0;
 static bool muted = false, hasAudio = false, trayReady = false, hotkeys = false;
 static UINT taskbarCreated;
 constexpr UINT trayMessage = WM_APP + 3;
-constexpr UINT_PTR hideTimer = 1, progressTimer = 2;
-constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6;
+constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3;
+constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, playerBaseId = 200;
 constexpr int upKey = 101, downKey = 102, muteKey = 103;
 
 static bool LightTheme() {
@@ -80,6 +88,29 @@ static bool InitGraphics() {
         && SUCCEEDED(writeFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.f, L"en-us", textFormat.GetAddressOf()));
 }
+static void LoadArtwork() {
+    if (artworkSource==music.artwork) return;
+    artworkBitmap.Reset();
+    artworkSource=music.artwork;
+    if (!artworkSource || artworkSource->empty() || !wic || !target) return;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICBitmapScaler> scaler;
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(wic->CreateStream(stream.GetAddressOf())) ||
+        FAILED(stream->InitializeFromMemory(const_cast<BYTE*>(artworkSource->data()),static_cast<DWORD>(artworkSource->size()))) ||
+        FAILED(wic->CreateDecoderFromStream(stream.Get(),nullptr,WICDecodeMetadataCacheOnDemand,decoder.GetAddressOf())) ||
+        FAILED(decoder->GetFrame(0,frame.GetAddressOf()))) return;
+    UINT width=0,height=0;
+    if (FAILED(frame->GetSize(&width,&height)) || !width || !height || width>4096 || height>4096) return;
+    const double ratio=std::min(1.0,128.0/std::max(width,height));
+    if (FAILED(wic->CreateBitmapScaler(scaler.GetAddressOf())) ||
+        FAILED(scaler->Initialize(frame.Get(),std::max(1u,static_cast<UINT>(width*ratio)),std::max(1u,static_cast<UINT>(height*ratio)),WICBitmapInterpolationModeFant)) ||
+        FAILED(wic->CreateFormatConverter(converter.GetAddressOf())) ||
+        FAILED(converter->Initialize(scaler.Get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom))) return;
+    target->CreateBitmapFromWicBitmap(converter.Get(),artworkBitmap.GetAddressOf());
+}
 static void Paint(HWND hwnd) {
     PAINTSTRUCT ps{}; BeginPaint(hwnd, &ps);
     RECT rc{}; GetClientRect(hwnd, &rc);
@@ -103,6 +134,7 @@ static void Paint(HWND hwnd) {
         const auto accent = contrast ? SystemColor(COLOR_HIGHLIGHT) : D2D1::ColorF(light ? 0x0067c0 : 0x99c8ff);
         const auto track = contrast ? SystemColor(COLOR_GRAYTEXT) : D2D1::ColorF(light ? 0xc3c3c3 : 0x565656);
         const auto s = target->GetSize();
+        if (MusicVisible() && expanded) LoadArtwork();
         target->BeginDraw(); target->Clear(bg);
         brush->SetColor(fg);
         textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -130,8 +162,17 @@ static void Paint(HWND hwnd) {
                 draw(L"⌄",s.width-26,0,s.width-6,s.height,fg);
             } else {
                 textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                draw(music.title,14,7,s.width-38,32,fg);
-                draw(music.artist.empty()?music.app:music.artist,14,32,s.width-14,51,fg);
+                if (artworkBitmap) {
+                    const auto a=artworkBitmap->GetSize();
+                    const float scale=40.f/std::max(a.width,a.height);
+                    const float w=a.width*scale,h=a.height*scale;
+                    target->DrawBitmap(artworkBitmap.Get(),D2D1::RectF(12+(40-w)/2,9+(40-h)/2,12+(40+w)/2,9+(40+h)/2));
+                } else {
+                    brush->SetColor(track);
+                    target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(12,9,52,49),5,5),brush.Get());
+                }
+                draw(music.title,62,7,s.width-38,32,fg);
+                draw(music.artist.empty()?music.app:music.artist,62,32,s.width-14,51,fg);
                 textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 draw(L"⌃",s.width-34,7,s.width-8,32,fg);
                 const float third=(s.width-24)/3;
@@ -174,22 +215,47 @@ static void Paint(HWND hwnd) {
             const wchar_t* label = L"Nagi";
             target->DrawText(label, 4, textFormat.Get(), D2D1::RectF(0,0,s.width,s.height),brush.Get());
         }
-        if (FAILED(target->EndDraw())) { brush.Reset(); target.Reset(); }
+        if (FAILED(target->EndDraw())) { ResetTarget(); }
     }
     EndPaint(hwnd,&ps);
+}
+static bool IsFullscreen(HWND hwnd) {
+    if (!avoidFullscreen) return false;
+    const HWND front=GetForegroundWindow();
+    if (!front || front==hwnd || front==GetShellWindow() || front==GetDesktopWindow() || IsIconic(front)) return false;
+    if (MonitorFromWindow(front,MONITOR_DEFAULTTONEAREST)!=MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST)) return false;
+    wchar_t cls[64]{};
+    GetClassNameW(front,cls,64);
+    if (wcscmp(cls,L"Shell_TrayWnd")==0 || wcscmp(cls,L"Shell_SecondaryTrayWnd")==0 || wcscmp(cls,L"Progman")==0 || wcscmp(cls,L"WorkerW")==0) return false;
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(MonitorFromWindow(front,MONITOR_DEFAULTTONEAREST),&mi)) return false;
+    RECT bounds{};
+    if (FAILED(DwmGetWindowAttribute(front,DWMWA_EXTENDED_FRAME_BOUNDS,&bounds,sizeof(bounds))) && !GetWindowRect(front,&bounds)) return false;
+    const auto& screen=mi.rcMonitor;
+    // Maximized captioned apps are not exclusive/fullscreen activities.
+    if (IsZoomed(front) && (GetWindowLongPtrW(front,GWL_STYLE)&WS_CAPTION)==WS_CAPTION) return false;
+    return bounds.left<=screen.left+2 && bounds.top<=screen.top+2 && bounds.right>=screen.right-2 && bounds.bottom>=screen.bottom-2;
+}
+static void Reveal(HWND hwnd) {
+    if (trayReady) {
+        SetTimer(hwnd,desktopTimer,500,nullptr);
+        if (IsFullscreen(hwnd)) { suppressed=true; ShowWindow(hwnd,SW_HIDE); return; }
+    }
+    suppressed=false;
+    if (!IsWindowVisible(hwnd)) ShowWindow(hwnd,SW_SHOWNOACTIVATE);
 }
 static void ShowMusic(HWND hwnd) {
     KillTimer(hwnd,progressTimer);
     if (volumeOverlay || powerOverlay) return;
     if (music.title.empty()) {
         expanded=false;
-        if (trayReady) ShowWindow(hwnd,SW_HIDE);
+        if (trayReady) { KillTimer(hwnd,desktopTimer); suppressed=false; ShowWindow(hwnd,SW_HIDE); }
         else { Position(hwnd); InvalidateRect(hwnd,nullptr,FALSE); }
         return;
     }
     Position(hwnd);
-    if (!IsWindowVisible(hwnd)) ShowWindow(hwnd,SW_SHOWNOACTIVATE);
-    if (expanded && music.playing && music.timelineValid) SetTimer(hwnd,progressTimer,1000,nullptr);
+    Reveal(hwnd);
+    if (!suppressed && expanded && music.playing && music.timelineValid) SetTimer(hwnd,progressTimer,1000,nullptr);
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 static void ShowFlyout(HWND hwnd) {
@@ -197,7 +263,7 @@ static void ShowFlyout(HWND hwnd) {
     KillTimer(hwnd,progressTimer);
     hasAudio = audio.Read(volume, muted);
     Position(hwnd);
-    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    Reveal(hwnd);
     InvalidateRect(hwnd, nullptr, FALSE);
     if (trayReady) SetTimer(hwnd, hideTimer, 2200, nullptr);
 }
@@ -206,7 +272,7 @@ static void ShowPower(HWND hwnd) {
     powerKnown=true; powerOverlay=true; volumeOverlay=false;
     KillTimer(hwnd,progressTimer);
     Position(hwnd);
-    ShowWindow(hwnd,SW_SHOWNOACTIVATE);
+    Reveal(hwnd);
     InvalidateRect(hwnd,nullptr,FALSE);
     if (trayReady) SetTimer(hwnd,hideTimer,2800,nullptr);
 }
@@ -260,6 +326,15 @@ static void Menu(HWND hwnd) {
     AppendMenuW(menu, MF_STRING, powerId, L"Show power status");
     AppendMenuW(menu, MF_STRING, lyricsId, L"Open local lyrics folder");
     AppendMenuW(menu, MF_STRING | (hotkeys ? MF_CHECKED : MF_UNCHECKED), replaceId, L"Experimental volume key takeover");
+    AppendMenuW(menu, MF_STRING | (avoidFullscreen?MF_CHECKED:MF_UNCHECKED),fullscreenId,L"Hide over fullscreen apps");
+    HMENU players=CreatePopupMenu();
+    const auto playerList=music.players;
+    if (players) {
+        AppendMenuW(players,MF_STRING | (music.selectedApp.empty()?MF_CHECKED:MF_UNCHECKED),autoPlayerId,L"Automatic (Windows)");
+        for (size_t i=0;i<playerList.size() && i<32;++i)
+            AppendMenuW(players,MF_STRING | (music.selectedApp==playerList[i]?MF_CHECKED:MF_UNCHECKED),playerBaseId+i,playerList[i].c_str());
+        if (!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(players),L"Music player")) DestroyMenu(players);
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, exitId, L"Exit");
     POINT p{}; GetCursorPos(&p);
@@ -268,7 +343,12 @@ static void Menu(HWND hwnd) {
         p.x,p.y,0,hwnd,nullptr);
     PostMessageW(hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
+    if (command>=playerBaseId && command<playerBaseId+32 && command-playerBaseId<playerList.size()) {
+        media.Select(playerList[command-playerBaseId]); return;
+    }
     switch (command) {
+    case autoPlayerId: media.Select(L""); break;
+    case fullscreenId: avoidFullscreen=!avoidFullscreen; if (volumeOverlay || powerOverlay) Reveal(hwnd); else ShowMusic(hwnd); break;
     case showId: ShowFlyout(hwnd); break;
     case muteId: audio.ToggleMute(); ShowFlyout(hwnd); break;
     case replaceId: ToggleHotkeys(hwnd); break;
@@ -314,11 +394,11 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_SIZE:
         if (target && FAILED(target->Resize(D2D1::SizeU(LOWORD(l), HIWORD(l))))) {
-            brush.Reset(); target.Reset();
+            ResetTarget();
         }
         InvalidateRect(hwnd,nullptr,FALSE); return 0;
     case WM_DPICHANGED:
-        brush.Reset(); target.Reset(); Position(hwnd);
+        ResetTarget(); Position(hwnd);
         InvalidateRect(hwnd,nullptr,FALSE); return 0;
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
@@ -327,7 +407,15 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         InvalidateRect(hwnd,nullptr,FALSE); return 0;
     case WM_TIMER:
         if (w == hideTimer) { KillTimer(hwnd,hideTimer); volumeOverlay=false; powerOverlay=false; ShowMusic(hwnd); }
-        else if (w == progressTimer && MusicVisible() && expanded) InvalidateRect(hwnd,nullptr,FALSE);
+        else if (w == progressTimer && MusicVisible() && expanded && !suppressed) InvalidateRect(hwnd,nullptr,FALSE);
+        else if (w == desktopTimer) {
+            const bool hide=IsFullscreen(hwnd);
+            if (hide && !suppressed) { suppressed=true; KillTimer(hwnd,progressTimer); ShowWindow(hwnd,SW_HIDE); }
+            else if (!hide && suppressed) {
+                suppressed=false;
+                if (volumeOverlay || powerOverlay) Reveal(hwnd); else ShowMusic(hwnd);
+            }
+        }
         return 0;
     case WM_MOUSEWHEEL:
         if (MusicVisible() || powerOverlay) return 0;
@@ -365,7 +453,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         else if (l == WM_LBUTTONUP) { if (!music.title.empty()) { volumeOverlay=false; powerOverlay=false; KillTimer(hwnd,hideTimer); expanded=!expanded; ShowMusic(hwnd); } else ShowFlyout(hwnd); }
         return 0;
     case WM_DESTROY:
-        KillTimer(hwnd,hideTimer); KillTimer(hwnd,progressTimer); DisableHotkeys(hwnd); media.Stop(); audio.Stop(); Tray(hwnd,false);
+        KillTimer(hwnd,hideTimer); KillTimer(hwnd,progressTimer); KillTimer(hwnd,desktopTimer); DisableHotkeys(hwnd); media.Stop(); audio.Stop(); Tray(hwnd,false);
         PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(hwnd,message,w,l);
@@ -374,8 +462,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (!InitGraphics()) return 1;
     if (std::wcsstr(command,L"--smoke-test")) return 0;
+    instanceMutex=CreateMutexW(nullptr,FALSE,L"Local\\Nagi.Native.Windows");
+    if (!instanceMutex) return 6;
+    if (GetLastError()==ERROR_ALREADY_EXISTS) { CloseHandle(instanceMutex); return 0; }
     const HRESULT com = CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
-    if (FAILED(com)) return 5;
+    if (FAILED(com)) { CloseHandle(instanceMutex); return 5; }
+    CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(wic.GetAddressOf()));
     taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc{};
     wc.lpfnWndProc=WindowProc; wc.hInstance=instance; wc.lpszClassName=L"NagiWindow";
@@ -391,6 +483,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
         TranslateMessage(&message); DispatchMessageW(&message);
     }
     if (IsWindow(hwnd)) DestroyWindow(hwnd);
-    brush.Reset(); target.Reset(); CoUninitialize();
+    ResetTarget(); wic.Reset(); CoUninitialize(); CloseHandle(instanceMutex);
     return result<0 ? 4 : static_cast<int>(message.wParam);
 }
