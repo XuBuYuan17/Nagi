@@ -81,13 +81,14 @@ public:
         try{if(listener_.GetAccessStatus()==Access::Allowed)return true;}catch(...){}
         Stop();return false;
     }
-    bool Read(unsigned id,unsigned generation,bool includeText,Item& result) {
+    bool Read(unsigned id,unsigned generation,bool includeText,Item& result,const std::wstring& excludedApp={}) {
         if(!Current(generation)||!CheckAccess())return false;
         try{
             auto item=listener_.GetNotification(id);
             if(!item)return false;
             result.app=item.AppInfo().DisplayInfo().DisplayName().c_str();
             if(result.app.empty())result.app=L"Windows";
+            if(!excludedApp.empty() && result.app==excludedApp)return false;
             if(result.app.size()>80)result.app.resize(80);
             if(includeText){
                 auto binding=item.Notification().Visual().GetBinding(winrt::Windows::UI::Notifications::KnownNotificationBindings::ToastGeneric());
