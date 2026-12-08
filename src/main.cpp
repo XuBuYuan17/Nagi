@@ -80,13 +80,19 @@ static bool draggingVolume=false,draggingSeek=false;
 static ULONGLONG resizeStart=0;
 static RECT resizeFrom{},resizeTo{};
 static bool animateResize=false;
+static int hoverPart=0, pressedPart=0;
+static float hoverAmount=0,hoverFrom=0,hoverTo=0;
+static ULONGLONG hoverStart=0;
+static ULONGLONG lyricStart=0;
+static std::wstring lyricBefore,lyricCurrent;
+static bool trackingPointer=false;
 static float seekFraction=0;
 static std::wstring seekTrack;
 static int islandWidth=340,islandMargin=10,lyricSize=13;
 static bool reduceMotion=false, acrylicEnabled=false, acrylicActive=false;
 static ComPtr<IDWriteTextFormat> lyricFormat;
 constexpr UINT trayMessage = WM_APP + 3;
-constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3, pauseTimer = 4, resizeTimer=5;
+constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3, pauseTimer = 4, resizeTimer=5, interactionTimer=6;
 constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, lockId=23, usbId=24, soundSettingsId=25, brightnessUpId=26, brightnessDownId=27, displaySettingsId=28, bluetoothSettingsId=29, outputsId=31, notificationId=32, previewId=33, notificationSettingsId=34, notificationDemoId=35, systemAudioId=36, mirrorAudioId=37, openPanelId=38, settingsId=39, widthId=40, marginId=41, fontId=42, motionId=43, bluetoothHintsId=44, bluetoothListId=45, internalUpId=46, internalDownId=47, excludeAppId=48, clearFilterId=49, languageId=50, acrylicId=51, playerBaseId = 200;
 constexpr int upKey = 101, downKey = 102, muteKey = 103, panelKey=104;
 
@@ -290,6 +296,49 @@ static void LoadArtwork() {
     target->CreateBitmapFromWicBitmap(converter.Get(),artworkBitmap.GetAddressOf());
 }
 static std::wstring PlayerLabel(const std::wstring& app);
+static int HitPart(HWND hwnd,int x,int y){
+    if(resizeStart)return 0;
+    const float scale=GetDpiForWindow(hwnd)/96.f;
+    RECT r{};GetClientRect(hwnd,&r);const float width=r.right/scale,height=r.bottom/scale;
+    const float dx=x/scale,dy=y/scale;
+    if(dx<0||dy<0||dx>=width||dy>=height)return 0;
+    if(MusicVisible()){
+        if(!expanded)return 1;
+        if(dx>=width-44&&dy<52)return 2;
+        if(dy>=58&&dy<=88&&dx>=12&&dx<width-12&&width>24){
+            const int i=std::clamp(static_cast<int>((dx-12)/((width-24)/3)),0,2);
+            const bool valid[]={music.previous,music.toggle,music.skip};return valid[i]?3+i:0;
+        }
+        if(dy>=90&&dy<=106&&dx>=12&&dx<=width-12&&music.timelineValid&&music.seek)return 6;
+        return 0;
+    }
+    if(overlay==Overlay::volume && hasAudio && dx>=66&&dx<=width-56 && std::abs(dy-(audioName.empty()?height/2:14.f))<=12)return 7;
+    if(HasOverlay()&&overlay!=Overlay::volume)return 8;
+    return 0;
+}
+static void StopInteraction(HWND hwnd){
+    KillTimer(hwnd,interactionTimer);hoverPart=pressedPart=0;hoverStart=lyricStart=0;
+    hoverAmount=hoverFrom=hoverTo=0;trackingPointer=false;lyricBefore.clear();lyricCurrent.clear();
+}
+static void AnimateHover(HWND hwnd,int part){
+    const float goal=part?1.f:0.f;
+    if(part==hoverPart&&goal==hoverTo)return;
+    if(part && part!=hoverPart){hoverAmount=0;hoverPart=part;}
+    hoverFrom=hoverAmount;hoverTo=goal;
+    if(nagi::visual::palette.motion&&IsWindowVisible(hwnd)){hoverStart=GetTickCount64();if(!SetTimer(hwnd,interactionTimer,15,nullptr)){hoverStart=0;hoverAmount=goal;}}
+    else{hoverStart=0;hoverAmount=goal;}
+    if(!hoverStart&&!goal)hoverPart=0;
+    InvalidateRect(hwnd,nullptr,FALSE);
+}
+static void SyncLyric(HWND hwnd){
+    if(!MusicVisible()||expanded||!IsWindowVisible(hwnd)){lyricStart=0;lyricBefore.clear();lyricCurrent.clear();return;}
+    const auto line=(!music.playing||music.lyric.empty())?music.title+(music.artist.empty()?L"":L" · "+music.artist):music.lyric;
+    if(line==lyricCurrent)return;
+    lyricBefore=std::move(lyricCurrent);lyricCurrent=line;lyricStart=0;
+    if(!lyricBefore.empty()&&nagi::visual::palette.motion){
+        lyricStart=GetTickCount64();if(!SetTimer(hwnd,interactionTimer,15,nullptr))lyricStart=0;
+    }
+}
 static void Paint(HWND hwnd) {
     PAINTSTRUCT ps{}; BeginPaint(hwnd, &ps);
     RECT rc{}; GetClientRect(hwnd, &rc);
@@ -367,11 +416,20 @@ static void Paint(HWND hwnd) {
                     D2D1::RectF(left,top,right,bottom),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
             };
             if (!expanded) {
+                if(hoverPart==1&&hoverAmount>0){
+                    auto color=fg;color.a=(pressedPart==1?.12f:.055f)*hoverAmount;
+                    brush->SetColor(color);target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(3,3,s.width-3,s.height-3),9,9),brush.Get());
+                }
                 const auto line=(!music.playing || music.lyric.empty()) ? music.title+(music.artist.empty()?L"":L" · "+music.artist) : music.lyric;
                 Icon(music.playing?G::music:G::pause,10,(s.height-20)/2,20,accent);
                 if(lyricFormat){
-                    brush->SetColor(fg);
-                    target->DrawText(line.c_str(),static_cast<UINT32>(line.size()),lyricFormat.Get(),D2D1::RectF(38,0,s.width-30,s.height),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    float t=lyricStart?nagi::controls::Ease(static_cast<float>(GetTickCount64()-lyricStart)/160.f):1.f;
+                    if(t<1.f&&!lyricBefore.empty()){
+                        auto old=fg;old.a=1.f-t;brush->SetColor(old);
+                        target->DrawText(lyricBefore.c_str(),static_cast<UINT32>(lyricBefore.size()),lyricFormat.Get(),D2D1::RectF(38,-3*t,s.width-30,s.height-3*t),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
+                    auto ink=fg;ink.a=t;brush->SetColor(ink);
+                    target->DrawText(line.c_str(),static_cast<UINT32>(line.size()),lyricFormat.Get(),D2D1::RectF(38,3*(1-t),s.width-30,s.height+3*(1-t)),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }else draw(line,38,0,s.width-30,s.height,fg);
                 Icon(G::down,s.width-26,(s.height-18)/2,18,mutedColor);
             } else {
@@ -393,17 +451,25 @@ static void Paint(HWND hwnd) {
                 const G glyphs[]={G::previous,music.playing?G::pause:G::play,G::next};
                 const bool enabled[]={music.previous,music.toggle,music.skip};
                 for (int i=0;i<3;++i) {
-                    const float x=12+i*third;
-                    brush->SetColor(track);
-                    target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x+2,58,x+third-2,88),5,5),brush.Get());
-                    Icon(glyphs[i],x+(third-20)/2,63,20,enabled[i]?fg:track);
+                    const float x=12+i*third, center=x+third/2;
+                    const bool hovered=hoverPart==3+i, pressed=pressedPart==3+i;
+                    const float inset=pressed&&theme.motion?1.5f:0;
+                    const auto base=i==1?theme.accent:theme.tile;
+                    auto fill=Color(nagi::controls::Mix(base,theme.fg,pressed?.16f:hovered?.10f*hoverAmount:0.f));
+                    if(i!=1&&!hovered&&!pressed)fill.a=.48f;
+                    if(!enabled[i])fill.a=.35f;
+                    brush->SetColor(fill);
+                    target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(center-22+inset,58+inset,center+22-inset,88-inset),7,7),brush.Get());
+                    const auto ink=i==1&&enabled[i]?Color(nagi::visual::Luminance(theme.accent)>.42?RGB(24,24,24):RGB(255,255,255)):enabled[i]?fg:mutedColor;
+                    Icon(glyphs[i],center-10+inset*.5f,63+inset*.5f,20-inset,ink);
                 }
                 brush->SetColor(track);
-                target->DrawLine(D2D1::Point2F(12,98),D2D1::Point2F(s.width-12,98),brush.Get(),2.f);
+                target->DrawLine(D2D1::Point2F(12,98),D2D1::Point2F(s.width-12,98),brush.Get(),3.f);
                 if (music.timelineValid) {
                     const float ratio=draggingSeek?seekFraction:static_cast<float>(music.PositionMs())/static_cast<float>(music.durationMs);
                     brush->SetColor(accent);
-                    target->DrawLine(D2D1::Point2F(12,98),D2D1::Point2F(12+(s.width-24)*ratio,98),brush.Get(),2.f);
+                    target->DrawLine(D2D1::Point2F(12,98),D2D1::Point2F(12+(s.width-24)*ratio,98),brush.Get(),3.f);
+                    if(music.seek){const float radius=draggingSeek?5.5f:3.5f+(hoverPart==6?1.5f*hoverAmount:0.f);target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(12+(s.width-24)*ratio,98),radius,radius),brush.Get());}
                 }
                 textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                 draw(nagi::i18n::T(L"接下来播放"),14,101,s.width-14,123,accent);
@@ -428,7 +494,8 @@ static void Paint(HWND hwnd) {
             brush->SetColor(accent);
             if (amount > 0) target->FillRoundedRectangle(D2D1::RoundedRect(
                 D2D1::RectF(left,y-2,left+(right-left)*amount,y+2),2,2),brush.Get());
-            target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(left+(right-left)*amount,y),4,4),brush.Get());
+            const float radius=draggingVolume?6.f:4.f+(hoverPart==7?1.5f*hoverAmount:0.f);
+            target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(left+(right-left)*amount,y),radius,radius),brush.Get());
         } else {
             const wchar_t* label = L"Nagi";
             target->DrawText(label, 4, textFormat.Get(), D2D1::RectF(0,0,s.width,s.height),brush.Get());
@@ -485,12 +552,13 @@ static void ShowMusic(HWND hwnd) {
         return;
     }
     Position(hwnd);
-    Reveal(hwnd);
+    Reveal(hwnd);SyncLyric(hwnd);
     ProgressTimer(hwnd,!suppressed && expanded && music.playing && music.timelineValid);
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 static void StopDrag(HWND hwnd);
 static void PresentOverlay(HWND hwnd,UINT duration) {
+    if(overlay!=Overlay::volume||!draggingVolume)StopInteraction(hwnd);
     if(draggingSeek || (draggingVolume && overlay!=Overlay::volume))StopDrag(hwnd);
     ProgressTimer(hwnd,false);
     Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);
@@ -727,7 +795,7 @@ static void NotificationResult(HWND hwnd,nagi::NotificationProvider::Result resu
 }
 static void ShowDiagnostics(HWND hwnd) {
     const auto yes=[](bool v){return v?nagi::i18n::T(L"是"):nagi::i18n::T(L"否");};
-    std::wstring report=L"Nagi v0.16.0\n\n";
+    std::wstring report=L"Nagi v0.17.0\n\n";
     report+=nagi::i18n::T(L"托盘已注册：");report+=yes(trayReady);
     report+=nagi::i18n::T(L"\n媒体会话可用：");report+=yes(!music.title.empty());
     report+=nagi::i18n::T(L"\n音频端点可用：");report+=yes(audio.Read(volume,muted));
@@ -768,7 +836,7 @@ static void UpdateSettings(bool force=false) {
     using nagi::settings_ui::Row;
     if(!force&&(!nagi::settings_ui::window||!IsWindowVisible(nagi::settings_ui::window)))return;
     const auto toggle=[](UINT id,const wchar_t* label,bool on,const wchar_t* detail)->Row{
-        return {id,std::wstring(label)+(on?nagi::i18n::T(L" · 开启"):nagi::i18n::T(L" · 关闭")),detail};
+        return {id,label,detail,true,on};
     };
     nagi::settings_ui::SetPages({
         {toggle(startupId,nagi::i18n::T(L"开机启动"),startupEnabled,nagi::i18n::T(L"登录 Windows 后运行")),toggle(shortcutId,nagi::i18n::T(L"全局快捷键"),panelShortcut,nagi::i18n::T(L"Ctrl+Alt+N 打开管理面板")),{pauseId,paused?nagi::i18n::T(L"恢复展示"):nagi::i18n::T(L"暂停展示"),nagi::i18n::T(L"后台继续运行")},{pause30Id,nagi::i18n::T(L"暂停 30 分钟"),nagi::i18n::T(L"到期自动恢复")},{languageId,nagi::i18n::english.load()?L"Language · English":L"语言 · 简体中文",nagi::i18n::T(L"点击切换界面语言")}},
@@ -777,7 +845,7 @@ static void UpdateSettings(bool force=false) {
         {{widthId,nagi::i18n::T(L"音乐岛宽度 · ")+std::to_wstring(islandWidth)+L" DIP",nagi::i18n::T(L"点击切换宽度预设")},{marginId,nagi::i18n::T(L"边缘间距 · ")+std::to_wstring(islandMargin)+L" DIP",nagi::i18n::T(L"点击切换间距预设")},{fontId,nagi::i18n::T(L"歌词字号 · ")+std::to_wstring(lyricSize)+L" DIP",nagi::i18n::T(L"点击切换字号预设")},toggle(motionId,nagi::i18n::T(L"减少动画"),reduceMotion,nagi::i18n::T(L"额外关闭 Nagi 动画，仍遵循系统辅助功能")),toggle(acrylicId,nagi::i18n::T(L"实验性 Acrylic"),acrylicEnabled,nagi::i18n::T(L"仅临时浮窗，依赖 Windows 11 与透明效果设置"))},
         {toggle(audioSettingId,nagi::i18n::T(L"自动音量提示"),showAudioEnabled,nagi::i18n::T(L"关闭后保留 Windows 原生行为")),toggle(powerSettingId,nagi::i18n::T(L"电源提示"),showPowerEnabled,nagi::i18n::T(L"电源与低电量变化")),toggle(brightnessSettingId,nagi::i18n::T(L"亮度提示"),showBrightnessEnabled,nagi::i18n::T(L"依赖系统亮度事件")),toggle(lockId,nagi::i18n::T(L"锁定键提示"),lockHints,nagi::i18n::T(L"实验性按键事件")),toggle(usbId,nagi::i18n::T(L"USB 插拔提示"),usbHints,nagi::i18n::T(L"仅显示连接状态")),{outputsId,nagi::i18n::T(L"查看音频输出设备"),nagi::i18n::T(L"在 Windows 设置中切换设备")},toggle(bluetoothHintsId,nagi::i18n::T(L"蓝牙连接提示"),bluetoothHints,nagi::i18n::T(L"仅监听配对设备的已知连接状态"))},
         {toggle(notificationId,nagi::i18n::T(L"通知镜像"),notifications.Active(),nagi::i18n::T(L"需要包身份与 Windows 授权")),toggle(previewId,nagi::i18n::T(L"通知正文"),notificationPreview&&sessionEvents,nagi::i18n::T(L"可能包含敏感内容，默认关闭")),{notificationDemoId,nagi::i18n::T(L"预览通知样式"),nagi::i18n::T(L"仅显示示例消息")},{notificationSettingsId,nagi::i18n::T(L"Windows 通知设置"),nagi::i18n::T(L"管理系统通知权限")},{excludeAppId,nagi::i18n::T(L"屏蔽最近通知应用"),nagi::i18n::T(L"仅影响 Nagi，不删除系统通知"),!lastNotificationAppId.empty()},{clearFilterId,nagi::i18n::T(L"清除应用过滤"),excludedNotificationApp.empty()?nagi::i18n::T(L"未设置"):excludedNotificationApp,!excludedNotificationApp.empty()}},
-        {{diagnosticsId,nagi::i18n::T(L"运行诊断"),nagi::i18n::T(L"仅显示本地运行状态")},{displaySettingsId,nagi::i18n::T(L"Windows 显示设置"),nagi::i18n::T(L"管理显示器与内屏亮度")},{bluetoothSettingsId,nagi::i18n::T(L"Windows 蓝牙设置"),nagi::i18n::T(L"管理蓝牙设备")},{bluetoothListId,nagi::i18n::T(L"查看蓝牙连接"),nagi::i18n::T(L"已连接的配对设备")},{internalUpId,nagi::i18n::T(L"内屏亮度 +10%"),nagi::i18n::T(L"仅单一活动 WMI 屏幕")},{internalDownId,nagi::i18n::T(L"内屏亮度 -10%"),nagi::i18n::T(L"仅单一活动 WMI 屏幕")},{0,nagi::i18n::T(L"Nagi · 凪  v0.16.0"),nagi::i18n::T(L"安静存在，恰时响应。"),false}}
+        {{diagnosticsId,nagi::i18n::T(L"运行诊断"),nagi::i18n::T(L"仅显示本地运行状态")},{displaySettingsId,nagi::i18n::T(L"Windows 显示设置"),nagi::i18n::T(L"管理显示器与内屏亮度")},{bluetoothSettingsId,nagi::i18n::T(L"Windows 蓝牙设置"),nagi::i18n::T(L"管理蓝牙设备")},{bluetoothListId,nagi::i18n::T(L"查看蓝牙连接"),nagi::i18n::T(L"已连接的配对设备")},{internalUpId,nagi::i18n::T(L"内屏亮度 +10%"),nagi::i18n::T(L"仅单一活动 WMI 屏幕")},{internalDownId,nagi::i18n::T(L"内屏亮度 -10%"),nagi::i18n::T(L"仅单一活动 WMI 屏幕")},{0,nagi::i18n::T(L"Nagi · 凪  v0.17.0"),nagi::i18n::T(L"安静存在，恰时响应。"),false}}
     });
 }
 static void OpenSettings(HWND hwnd){
@@ -1126,11 +1194,19 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         if (IsWindowVisible(hwnd)) Position(hwnd);
         InvalidateRect(hwnd,nullptr,FALSE); return 0;
     case WM_TIMER:
+        if(w==interactionTimer){
+            if(!IsWindowVisible(hwnd)||!nagi::visual::palette.motion){StopInteraction(hwnd);InvalidateRect(hwnd,nullptr,FALSE);return 0;}
+            const auto now=GetTickCount64();
+            if(hoverStart){const float t=std::min(1.f,static_cast<float>(now-hoverStart)/110.f);hoverAmount=hoverFrom+(hoverTo-hoverFrom)*nagi::controls::Ease(t);if(t>=1.f){hoverStart=0;if(!hoverTo)hoverPart=0;}}
+            if(lyricStart&&now-lyricStart>=160){lyricStart=0;lyricBefore.clear();}
+            if(!hoverStart&&!lyricStart)KillTimer(hwnd,interactionTimer);
+            InvalidateRect(hwnd,nullptr,FALSE);return 0;
+        }
         if(w==resizeTimer){
             if(!resizeStart)return 0;
             if(!IsWindowVisible(hwnd)||!MusicVisible()||!nagi::visual::palette.motion){StopResize(hwnd,true);return 0;}
-            const double t=std::min(1.,(GetTickCount64()-resizeStart)/140.);
-            const double e=1.-(1.-t)*(1.-t);
+            const double t=std::min(1.,(GetTickCount64()-resizeStart)/200.);
+            const double e=nagi::controls::Ease(static_cast<float>(t));
             auto lerp=[&](LONG a,LONG b){return static_cast<LONG>(std::lround(a+(b-a)*e));};
             const RECT step{lerp(resizeFrom.left,resizeTo.left),lerp(resizeFrom.top,resizeTo.top),lerp(resizeFrom.right,resizeTo.right),lerp(resizeFrom.bottom,resizeTo.bottom)};
             ApplyBounds(hwnd,step);if(t>=1.)StopResize(hwnd,true);return 0;
@@ -1170,6 +1246,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         audio.Step(GET_WHEEL_DELTA_WPARAM(w)>0); ShowFlyout(hwnd); return 0;
     case WM_LBUTTONDOWN:{
         if(resizeStart)return 0;
+        pressedPart=HitPart(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l));AnimateHover(hwnd,pressedPart);InvalidateRect(hwnd,nullptr,FALSE);
         const float scale=GetDpiForWindow(hwnd)/96.f;
         const int x=GET_X_LPARAM(l);const float dx=x/scale,dy=GET_Y_LPARAM(l)/scale;
         RECT rc{};GetClientRect(hwnd,&rc);const float width=rc.right/scale;
@@ -1183,14 +1260,18 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         break;
     }
     case WM_MOUSEMOVE:
+        if(!trackingPointer){TRACKMOUSEEVENT t{sizeof(t),TME_LEAVE,hwnd,0};trackingPointer=TrackMouseEvent(&t)!=FALSE;}
+        AnimateHover(hwnd,HitPart(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l)));
         if(draggingVolume){if(overlay!=Overlay::volume){StopDrag(hwnd);return 0;}SetFromPointer(hwnd,GET_X_LPARAM(l));return 0;}
         if(draggingSeek){if(!MusicVisible()||!expanded||seekTrack!=TrackKey()){StopDrag(hwnd);return 0;}seekFraction=PointerFraction(hwnd,GET_X_LPARAM(l),12,12);InvalidateRect(hwnd,nullptr,FALSE);return 0;}
         break;
+    case WM_MOUSELEAVE:trackingPointer=false;pressedPart=0;AnimateHover(hwnd,0);return 0;
     case WM_CAPTURECHANGED:
     case WM_CANCELMODE:
-        StopDrag(hwnd);InvalidateRect(hwnd,nullptr,FALSE);return 0;
+        pressedPart=0;StopDrag(hwnd);InvalidateRect(hwnd,nullptr,FALSE);return 0;
     case WM_LBUTTONUP: {
         if(resizeStart)return 0;
+        const int clicked=pressedPart;pressedPart=0;InvalidateRect(hwnd,nullptr,FALSE);
         const int x = GET_X_LPARAM(l);
         if(draggingVolume){if(overlay==Overlay::volume){SetFromPointer(hwnd,x);StopDrag(hwnd);ShowFlyout(hwnd);}else StopDrag(hwnd);return 0;}
         if(draggingSeek){
@@ -1199,6 +1280,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
             if(valid)media.Command(nagi::MediaAction::seek,static_cast<long long>(music.durationMs*fraction));
             InvalidateRect(hwnd,nullptr,FALSE);return 0;
         }
+        if(!clicked||clicked!=HitPart(hwnd,x,GET_Y_LPARAM(l)))return 0;
         if ((overlay==Overlay::power) || (overlay==Overlay::brightness) || (overlay==Overlay::activity || overlay==Overlay::notification)) { SetOverlay(Overlay::none); CancelOverlayTimer(hwnd); ShowMusic(hwnd); return 0; }
         if (MusicVisible()) {
             const float scale=GetDpiForWindow(hwnd)/96.f;
@@ -1237,7 +1319,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         return 0;
     }
     case WM_DESTROY:
-        StopDrag(hwnd);StopResize(hwnd,false);
+        StopInteraction(hwnd);StopDrag(hwnd);StopResize(hwnd,false);
         DisableHotkeys(hwnd);takeoverHost=nullptr;
         nagi::settings_ui::Destroy();nagi::tray::Destroy();notifications.Stop();SetOverlay(Overlay::none);
         if(sessionEvents)WTSUnRegisterSessionNotification(hwnd);
