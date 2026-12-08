@@ -173,7 +173,7 @@ static void ApplyBounds(HWND hwnd,const RECT& bounds){
     if (old.left!=x || old.top!=y || old.right-old.left!=width || old.bottom-old.top!=height)
         SetWindowPos(hwnd,HWND_TOPMOST,x,y,width,height,SWP_NOACTIVATE);
     RECT rc{}; GetClientRect(hwnd,&rc);
-    const int diameter=MulDiv(16,GetDpiForWindow(hwnd),96);
+    const int diameter=MulDiv(22,GetDpiForWindow(hwnd),96);
     static int regionW=-1,regionH=-1,regionD=-1;
     if (regionW!=rc.right || regionH!=rc.bottom || regionD!=diameter) {
         HRGN region=CreateRoundRectRgn(0,0,rc.right+1,rc.bottom+1,diameter,diameter);
@@ -305,8 +305,10 @@ static int HitPart(HWND hwnd,int x,int y){
     if(MusicVisible()){
         if(!expanded)return 1;
         if(dx>=width-44&&dy<52)return 2;
-        if(dy>=58&&dy<=88&&dx>=12&&dx<width-12&&width>24){
-            const int i=std::clamp(static_cast<int>((dx-12)/((width-24)/3)),0,2);
+        if(dy>=54&&dy<=90&&dx>=12&&dx<width-12&&width>24){
+            const float third=(width-24)/3;
+            const int i=std::clamp(static_cast<int>((dx-12)/third),0,2);
+            if(std::abs(dx-(12+(i+.5f)*third))>26)return 0;
             const bool valid[]={music.previous,music.toggle,music.skip};return valid[i]?3+i:0;
         }
         if(dy>=90&&dy<=106&&dx>=12&&dx<=width-12&&music.timelineValid&&music.seek)return 6;
@@ -322,7 +324,7 @@ static void StopInteraction(HWND hwnd){
 }
 static void AnimateHover(HWND hwnd,int part){
     const float goal=part?1.f:0.f;
-    if(part==hoverPart&&goal==hoverTo)return;
+    if(goal==hoverTo&&(!part||part==hoverPart))return;
     if(part && part!=hoverPart){hoverAmount=0;hoverPart=part;}
     hoverFrom=hoverAmount;hoverTo=goal;
     if(nagi::visual::palette.motion&&IsWindowVisible(hwnd)){hoverStart=GetTickCount64();if(!SetTimer(hwnd,interactionTimer,15,nullptr)){hoverStart=0;hoverAmount=goal;}}
@@ -369,7 +371,7 @@ static void Paint(HWND hwnd) {
         target->BeginDraw();
         if(acrylicActive){auto tint=bg;tint.a=.45f;target->Clear(tint);}else target->Clear(bg);
         brush->SetColor(edge);
-        if(s.width>2 && s.height>2)target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(.5f,.5f,s.width-.5f,s.height-.5f),8,8),brush.Get());
+        if(s.width>2 && s.height>2)target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(.5f,.5f,s.width-.5f,s.height-.5f),11,11),brush.Get());
         brush->SetColor(fg);
         textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -546,7 +548,7 @@ static void ShowMusic(HWND hwnd) {
     if ((paused || sessionLocked) && trayReady) {ProgressTimer(hwnd,false);return;}
     if (HasOverlay()) {ProgressTimer(hwnd,false);return;}
     if (!showMusicEnabled || music.title.empty()) {
-        StopResize(hwnd,false);expanded=false;ProgressTimer(hwnd,false);
+        StopResize(hwnd,false);StopInteraction(hwnd);expanded=false;ProgressTimer(hwnd,false);
         if (trayReady) { DesktopTimer(hwnd,false); suppressed=false; ShowWindow(hwnd,SW_HIDE); }
         else { Position(hwnd); InvalidateRect(hwnd,nullptr,FALSE); }
         return;
@@ -752,7 +754,7 @@ static void ToggleZTBridge(HWND hwnd) {
 }
 static void SetPaused(HWND hwnd,bool value,unsigned minutes=0) {
     if(value && !trayReady)return;
-    paused=value;pauseDeadline=0;StopDrag(hwnd);StopResize(hwnd,false);
+    paused=value;pauseDeadline=0;StopInteraction(hwnd);StopDrag(hwnd);StopResize(hwnd,false);
     KillTimer(hwnd,pauseTimer);CancelOverlayTimer(hwnd);ProgressTimer(hwnd,false);DesktopTimer(hwnd,false);
     SetOverlay(Overlay::none);suppressed=false;
     if(paused) {
@@ -1137,7 +1139,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     }
     case WM_WTSSESSION_CHANGE:
         if(w==WTS_SESSION_LOCK||w==WTS_SESSION_LOGOFF||w==WTS_CONSOLE_DISCONNECT||w==WTS_REMOTE_DISCONNECT){
-            sessionLocked=true;lastNotificationApp.clear();lastNotificationAppId.clear();StopDrag(hwnd);StopResize(hwnd,false);DisableHotkeys(hwnd);
+            sessionLocked=true;lastNotificationApp.clear();lastNotificationAppId.clear();StopInteraction(hwnd);StopDrag(hwnd);StopResize(hwnd,false);DisableHotkeys(hwnd);
             SetOverlay(Overlay::none);
             CancelOverlayTimer(hwnd);ProgressTimer(hwnd,false);DesktopTimer(hwnd,false);
             ShowWindow(hwnd,SW_HIDE);nagi::tray::Hide();if(nagi::settings_ui::window)ShowWindow(nagi::settings_ui::window,SW_HIDE);
@@ -1231,7 +1233,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
             const bool hide=IsFullscreen(hwnd);
             if(hotkeys&&!CanTakeOver(hwnd)){DisableHotkeys(hwnd);UpdateTrayPanel();}
             if (hide && !suppressed) {
-                StopDrag(hwnd);StopResize(hwnd,true);
+                StopInteraction(hwnd);StopDrag(hwnd);StopResize(hwnd,true);
                 if((overlay==Overlay::notification)){DismissNotification(hwnd);}
                 suppressed=true; ProgressTimer(hwnd,false); ShowWindow(hwnd,SW_HIDE);
             }
@@ -1250,7 +1252,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         const float scale=GetDpiForWindow(hwnd)/96.f;
         const int x=GET_X_LPARAM(l);const float dx=x/scale,dy=GET_Y_LPARAM(l)/scale;
         RECT rc{};GetClientRect(hwnd,&rc);const float width=rc.right/scale;
-        if(overlay==Overlay::volume && hasAudio && dx>=76 && dx<=width-66 && std::abs(dy-(audioName.empty()?rc.bottom/scale/2:14.f))<=10){
+        if(overlay==Overlay::volume && hasAudio && dx>=66 && dx<=width-56 && std::abs(dy-(audioName.empty()?rc.bottom/scale/2:14.f))<=12){
             draggingVolume=true;SetCapture(hwnd);SetFromPointer(hwnd,x);return 0;
         }
         if(MusicVisible()&&expanded&&music.timelineValid&&music.seek&&dy>=90&&dy<=106&&dx>=12&&dx<=width-12){
@@ -1293,8 +1295,8 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
                 const auto fraction=std::clamp((dx-12)/(width-24),0.f,1.f);
                 media.Command(nagi::MediaAction::seek,static_cast<long long>(music.durationMs*fraction));
             }
-            else if (dy>=58 && dy<=88 && dx>=12 && dx<width-12) {
-                const int i=static_cast<int>((dx-12)/((width-24)/3));
+            else if (clicked>=3 && clicked<=5) {
+                const int i=clicked-3;
                 if (i==0 && music.previous) media.Command(nagi::MediaAction::previous);
                 if (i==1 && music.toggle) media.Command(nagi::MediaAction::toggle);
                 if (i==2 && music.skip) media.Command(nagi::MediaAction::next);
