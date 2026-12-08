@@ -4,7 +4,7 @@
 
 安静存在，恰时响应。Nagi 是面向 Windows 的轻量原生动态信息浮窗，不复刻 macOS 或 iOS 的灵动岛，而是探索贴合 Windows 桌面的系统级交互。
 
-[![Windows CI (dev)](https://github.com/XuBuYuan17/Nagi/actions/workflows/build.yml/badge.svg?branch=dev)](https://github.com/XuBuYuan17/Nagi/actions/workflows/build.yml)
+[![Test packages (dev)](https://github.com/XuBuYuan17/Nagi/actions/workflows/build.yml/badge.svg?branch=dev)](https://github.com/XuBuYuan17/Nagi/actions/workflows/build.yml)
 
 ## 当前状态
 
@@ -12,7 +12,7 @@
 
 - 已实现（代码，待桌面验收）：圆角原生浮窗、深浅色与高对比度基础配色、按鼠标所在显示器工作区定位、系统音量/静音变化监听、默认播放设备切换、点击音量轨道与滚轮调整、2.2 秒自动隐藏、托盘菜单及退出。
 - 实验功能：托盘菜单可临时启用音量键接管（RegisterHotKey）；仅在注册成功且设备可用时启用，退出时恢复。默认关闭，不保证所有键盘及系统版本均能阻止原生音量浮窗。
-- 已配置：Windows 云端 Release 编译、图形初始化 smoke test、便携 ZIP 产物。
+- 已配置：Windows 云端 Release 编译、图形初始化 smoke test；三种 x64 打包已在 v0.2 CI 通过，v0.3 待整体验证。
 - 上一版顶部任务栏避让已获用户截图初步验证；v0.2 的顶部任务栏、自动隐藏、多显示器、混合 DPI、音量键行为及资源占用仍待桌面验收。
 - 新增（待桌面验收）：GSMTC 当前媒体会话、收起歌词条（无歌词时显示歌曲与歌手）、展开播放控制、上一首/下一首、最多三首待播歌曲显示；音量浮窗临时覆盖后恢复音乐卡片。
 - 歌词和播放队列需要播放器提供本地数据桥；未接入时如实回退，哲听发布端尚未实现。
@@ -20,8 +20,8 @@
 
 ## 体验开发版
 
-1. 打开 [GitHub Actions](https://github.com/XuBuYuan17/Nagi/actions/workflows/build.yml)，选择成功的 Windows CI 运行。
-2. 下载 Artifacts 中的 `Nagi-windows-x64`，解压后运行 `Nagi.exe`。
+1. 打开 [GitHub Actions](https://github.com/XuBuYuan17/Nagi/actions/workflows/build.yml)，选择成功的 Test packages 运行，或手动 Run workflow。
+2. 下载 Artifacts 中的 `Nagi-test-windows-x64`，选择单文件 EXE、便携 ZIP 或安装 EXE。
 3. 播放支持 Windows SMTC 的音乐时，Nagi 在可用工作区顶部显示歌曲信息。点击展开，点击右上角收起，播放控制按播放器能力启用。歌词和待播队列由可选数据桥提供。
 4. 音量变化临时显示音量卡片，2.2 秒后恢复音乐卡片或隐藏。点击进度条或滚轮调整音量。
 5. 右键托盘图标：显示浮窗、切换静音、实验性音量键接管、退出。正常模式不修改系统原生浮窗。
@@ -47,7 +47,23 @@ feature/* / fix/* / chore/* / docs/*
 - 从 `dev` 创建短期分支，所有日常 PR 先进入 `dev`；CI 通过后 squash merge 并删除短期分支。
 - `dev` 和 `main` 是长期分支。稳定后以普通 merge 将 `dev` 合入 `main`，不删除 `dev`。
 - 每次功能、兼容性、使用方式或构建流程发生变化，必须在同一 PR 更新 README；未验证的能力明确标记。
-- 云端完成编译、测试与产物上传；真实桌面效果由本机验收。正式 Release 暂未配置。
+- 云端完成编译、测试与产物上传；真实桌面效果由本机验收。正式 Release 仅由 main 上与 CMake 版本匹配的 `vX.Y.Z` 标签触发；尚未实际发布。
+
+## 云端构建（仅两个工作流）
+
+| 工作流 | 触发 | 产物 |
+| --- | --- | --- |
+| [Test packages](https://github.com/XuBuYuan17/Nagi/actions/workflows/build.yml) | PR → dev/main、push dev、手动运行 | Actions Artifacts（14 天） |
+| [Release](https://github.com/XuBuYuan17/Nagi/actions/workflows/release.yml) | main 上的版本标签 vX.Y.Z | GitHub Releases |
+
+两者共用 `scripts/package.ps1`，编译 Release x64、运行 CTest，再通过 Inno Setup 打包：
+
+- `Nagi-windows-x64.exe`：单文件免安装版。
+- `Nagi-windows-x64-portable.zip`：便携压缩包。
+- `Nagi-windows-x64-setup.exe`：每用户安装版，无需管理员权限，支持卸载。
+- `SHA256SUMS.txt`：校验文件。
+
+目前安装包未做代码签名，安装/卸载仍需真实桌面验证。MSI/MSIX、ARM64 暂不打包。禁止新增工作流，新增检查和构建功能必须复用现有两个入口；打包脚本检查工作流文件白名单。
 
 ## 路线图
 
