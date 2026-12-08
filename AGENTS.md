@@ -8,3 +8,10 @@
 - Position relative to monitor work area; support taskbars on all edges, auto-hide, mixed DPI, monitor changes and Explorer restart. No Explorer injection or system modifications.
 - Prioritize low idle resource usage, event-driven updates, restrained Fluent motion and real Windows desktop verification. Respect OS animation, transparency and accessibility settings.
 - Keep tests practical. CI verifies compilation and smoke tests, not actual desktop experience. Record manual acceptance results honestly.
+
+## CI/CD: exactly two workflows
+
+- Only `.github/workflows/build.yml` (Test packages) and `.github/workflows/release.yml` (Release) are permitted. Never create, rename, or duplicate workflow files unless the owner explicitly changes this policy.
+- Test packages: PR into dev/main, push to dev, or manual dispatch. Compile and smoke test in Release mode; upload standalone EXE, portable ZIP, per-user setup EXE and SHA256SUMS to Actions Artifacts. Never publish a GitHub Release from this workflow.
+- Release: a version tag vX.Y.Z on main matching CMake project version. Build and test using the same packaging script; publish only after success. No release from a feature branch or dev-only commit.
+- Add new checks, packaging formats or automation as steps in these workflows or helper scripts outside .github/workflows, not new workflows. Do not disable or circumvent the allowlist check.
