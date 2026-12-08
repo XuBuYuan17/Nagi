@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 #include <string>
+#include "local_lyrics.h"
 
 namespace nagi {
 inline constexpr UINT media_changed = WM_APP + 4;
@@ -24,7 +25,8 @@ struct MediaState {
     std::vector<std::wstring> next;
     bool playing = false, toggle = false, previous = false, skip = false;
     long long positionMs = 0, durationMs = 0;
-    bool timelineValid = false;
+    bool timelineValid = false, seek = false;
+    long long startTicks = 0;
     std::chrono::steady_clock::time_point sampled{};
     long long PositionMs() const {
         if (!timelineValid) return 0;
@@ -33,7 +35,8 @@ struct MediaState {
     }
     bool operator==(const MediaState&) const = default;
 };
-enum class MediaAction { toggle, previous, next };
+enum class MediaAction { toggle, previous, next, seek };
+struct MediaCommand { MediaAction action; long long ms=0; };
 
 class MediaProvider {
     using Manager = winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
@@ -43,7 +46,7 @@ class MediaProvider {
         std::mutex mutex;
         std::condition_variable cv;
         bool dirty = true, stop = false;
-        std::vector<MediaAction> commands;
+        std::vector<MediaCommand> commands;
         void Wake() { { std::lock_guard lock(mutex); dirty = true; } cv.notify_one(); }
     };
     std::shared_ptr<Signal> signal_ = std::make_shared<Signal>();
@@ -93,6 +96,7 @@ class MediaProvider {
             if (auto p=weak.lock()) p->Wake();
         };
         const auto path = BridgePath();
+        LocalLyrics local;
         try {
             auto manager = Manager::RequestAsync().get();
             auto managerRevoker = manager.CurrentSessionChanged(winrt::auto_revoke,wake);
@@ -104,11 +108,11 @@ class MediaProvider {
             MediaState base;
             while (true) {
                 bool dirty;
-                std::vector<MediaAction> commands;
+                std::vector<MediaCommand> commands;
                 {
                     std::unique_lock lock(signal->mutex);
                     if (base.title.empty()) signal->cv.wait(lock,[&]{return signal->dirty || signal->stop || !signal->commands.empty();});
-                    else signal->cv.wait_for(lock,std::chrono::milliseconds(750),[&]{return signal->dirty || signal->stop || !signal->commands.empty();});
+                    else signal->cv.wait_for(lock,std::chrono::milliseconds(base.playing && local.HasLines() ? 250 : 750),[&]{return signal->dirty || signal->stop || !signal->commands.empty();});
                     if (signal->stop) break;
                     dirty=signal->dirty; signal->dirty=false; commands.swap(signal->commands);
                 }
@@ -125,7 +129,8 @@ class MediaProvider {
                             }
                         }
                         if (bound) {
-                            for (auto action : commands) {
+                            for (auto command : commands) {
+                                const auto action=command.action;
                                 auto info=bound.GetPlaybackInfo();
                                 if (!info || !info.Controls()) continue;
                                 const auto controls=info.Controls();
@@ -136,6 +141,8 @@ class MediaProvider {
                                 }
                                 if (action==MediaAction::previous && controls.IsPreviousEnabled()) bound.TrySkipPreviousAsync().get();
                                 if (action==MediaAction::next && controls.IsNextEnabled()) bound.TrySkipNextAsync().get();
+                                if (action==MediaAction::seek && controls.IsPlaybackPositionEnabled() && base.timelineValid)
+                                    bound.TryChangePlaybackPositionAsync(base.startTicks+std::clamp(command.ms,0LL,base.durationMs)*10000).get();
                             }
                             auto props=bound.TryGetMediaPropertiesAsync().get();
                             auto info=bound.GetPlaybackInfo();
@@ -146,11 +153,12 @@ class MediaProvider {
                                 base.playing=info.PlaybackStatus()==Status::Playing;
                                 auto c=info.Controls();
                                 if (c) { base.toggle=c.IsPlayPauseToggleEnabled() || (base.playing ? c.IsPauseEnabled() : c.IsPlayEnabled());
-                                    base.previous=c.IsPreviousEnabled(); base.skip=c.IsNextEnabled(); }
+                                    base.previous=c.IsPreviousEnabled(); base.skip=c.IsNextEnabled(); base.seek=c.IsPlaybackPositionEnabled(); }
                             }
                             auto timeline=bound.GetTimelineProperties();
                             if (timeline) {
                                 const auto start=timeline.StartTime();
+                                base.startTicks=start.count();
                                 const auto end=timeline.EndTime();
                                 const auto position=timeline.Position();
                                 base.durationMs=std::chrono::duration_cast<std::chrono::milliseconds>(end-start).count();
@@ -169,7 +177,10 @@ class MediaProvider {
                             }
                         } else base={};
                     }
-                    auto display=base; ReadBridge(display,path); Publish(hwnd,std::move(display));
+                    auto display=base; ReadBridge(display,path);
+                    if (display.lyric.empty() && display.timelineValid && display.playing)
+                        display.lyric=local.At(display.title,display.artist,display.PositionMs());
+                    Publish(hwnd,std::move(display));
                 } catch (...) { base={}; Publish(hwnd,{}); }
             }
         } catch (...) { Publish(hwnd,{}); }
@@ -184,8 +195,8 @@ public:
         if (worker_.joinable()) worker_.join();
     }
     MediaState Read() { std::lock_guard lock(stateMutex_); return state_; }
-    void Command(MediaAction action) {
-        { std::lock_guard lock(signal_->mutex); if (signal_->commands.size()<8) signal_->commands.push_back(action); }
+    void Command(MediaAction action,long long ms=0) {
+        { std::lock_guard lock(signal_->mutex); if (signal_->commands.size()<8) signal_->commands.push_back({action,ms}); }
         signal_->cv.notify_one();
     }
 };
