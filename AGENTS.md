@@ -32,3 +32,7 @@
 
 - Keep a persistent native notification-area icon while the app runs. Left click opens a separate lightweight management panel; right click retains the native context menu. Closing the panel must not terminate the process. Explicit Exit must clean up the icon and providers.
 - Anchor the management panel to the actual tray icon and monitor work area, including top taskbars. Follow light/dark and high contrast, provide keyboard navigation, and keep tray UI separate from the non-activating island. No browser runtime or mandatory new dependencies. Final styling can be refined after feature coverage.
+
+## Desktop UX language
+
+- Simplified Chinese is the current primary UI language. All Nagi-owned user-facing menu items, messages, status labels and diagnostics must be Chinese-consistent; preserve original song lyrics, metadata, device names, protocol identifiers and Windows-owned UI. Avoid new English-only UI strings. Group settings by user task, not implementation detail. Keep the tray quick panel compact; advanced controls belong in a separate settings surface when implemented.
