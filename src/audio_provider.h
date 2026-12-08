@@ -5,6 +5,10 @@
 #include <wrl/client.h>
 #include <atomic>
 #include <new>
+#include <functiondiscoverykeys_devpkey.h>
+#include <propvarutil.h>
+#include <string>
+#include <vector>
 
 namespace nagi {
 inline constexpr UINT audio_changed = WM_APP + 1;
@@ -53,7 +57,41 @@ class AudioProvider {
     Microsoft::WRL::ComPtr<AudioEvents> events_;
     bool device_registered_ = false;
     bool volume_registered_ = false;
+    static std::wstring Name(IMMDevice* device) {
+        Microsoft::WRL::ComPtr<IPropertyStore> store;
+        if(!device || FAILED(device->OpenPropertyStore(STGM_READ,store.GetAddressOf())))return {};
+        PROPVARIANT value{};std::wstring result;
+        if(SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName,&value)) && value.vt==VT_LPWSTR && value.pwszVal)result=value.pwszVal;
+        PropVariantClear(&value);
+        return result;
+    }
 public:
+    struct Output { std::wstring name; bool current=false; };
+    std::wstring DefaultName() const {
+        Microsoft::WRL::ComPtr<IMMDevice> device;
+        if(!enumerator_ || FAILED(enumerator_->GetDefaultAudioEndpoint(eRender,eMultimedia,device.GetAddressOf())))return {};
+        return Name(device.Get());
+    }
+    std::vector<Output> Outputs() const {
+        std::vector<Output> result;
+        if(!enumerator_)return result;
+        Microsoft::WRL::ComPtr<IMMDevice> current;
+        LPWSTR currentId=nullptr;
+        if(SUCCEEDED(enumerator_->GetDefaultAudioEndpoint(eRender,eMultimedia,current.GetAddressOf())))current->GetId(&currentId);
+        Microsoft::WRL::ComPtr<IMMDeviceCollection> devices;
+        if(SUCCEEDED(enumerator_->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,devices.GetAddressOf()))) {
+            UINT n=0;devices->GetCount(&n);
+            for(UINT i=0;i<n && i<32;++i){
+                Microsoft::WRL::ComPtr<IMMDevice> device;
+                if(FAILED(devices->Item(i,device.GetAddressOf())))continue;
+                LPWSTR id=nullptr;device->GetId(&id);
+                auto name=Name(device.Get());
+                if(!name.empty())result.push_back({std::move(name),id && currentId && wcscmp(id,currentId)==0});
+                CoTaskMemFree(id);
+            }
+        }
+        CoTaskMemFree(currentId);return result;
+    }
     AudioProvider() = default;
     AudioProvider(const AudioProvider&) = delete;
     AudioProvider& operator=(const AudioProvider&) = delete;
