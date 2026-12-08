@@ -14,5 +14,6 @@ Example schema (illustrative only):
 - Nagi displays up to three upcoming tracks, read-only. It sends transport commands via GSMTC.
 - While a media session is active, the worker checks the local snapshot approximately every 750 ms; GSMTC metadata updates are event-driven. No network or persistent history.
 - When no matching snapshot exists, Nagi shows title/artist and an unavailable queue message.
-- ZTMusic already implements Windows SMTC; its lyric/queue publisher is a separate integration task, not included in this change.
+- ZTMusic stable and development builds use isolated snapshots: `media_com.zheting.music.json` and `media_com.zheting.music.dev.json`. The Nagi tray opt-in creates `enable_ztmusic` in the same directory; only while enabled does the compatible ZTMusic build publish lyrics and queue. The opt-in persists until disabled. Its publisher reuses the player's existing resolver and offset, writes atomically, and refreshes changed lines or a five-second heartbeat. Abnormal termination falls back after the snapshot expiry. Nagi does not fetch online lyrics.
+- Both applications must contain the corresponding bridge code; generic third-party snapshot protocol remains supported. Shuffle queue is shown only when order is known. Actual Windows session IDs and timing must be verified on-device.
 - Manual verification: play/pause, next/previous, switch sessions, publish valid/mismatched/stale snapshots, change volume and verify restoration, test top taskbar and mixed DPI.
