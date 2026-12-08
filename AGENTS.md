@@ -15,3 +15,9 @@
 - Test packages: PR into dev/main, push to dev, or manual dispatch. Compile and smoke test in Release mode; upload standalone EXE, portable ZIP, per-user setup EXE and SHA256SUMS to Actions Artifacts. Never publish a GitHub Release from this workflow.
 - Release: a version tag vX.Y.Z on main matching CMake project version. Build and test using the same packaging script; publish only after success. No release from a feature branch or dev-only commit.
 - Add new checks, packaging formats or automation as steps in these workflows or helper scripts outside .github/workflows, not new workflows. Do not disable or circumvent the allowlist check.
+
+## Development phase: feature-first
+
+- Prioritize working end-to-end feature breadth over premature abstraction, exhaustive compatibility matrices, or speculative refactors. Small practical tests and passing cloud CI remain mandatory.
+- Keep additions reversible; document limitations and technical debt in the same PR. Do not introduce unsafe persistent system changes, fake media data, or hidden network access.
+- Once feature coverage is established, consolidate overlapping logic, remove redundant code, and perform compatibility, performance and desktop acceptance before promotion to main.

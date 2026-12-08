@@ -18,14 +18,16 @@ static ComPtr<ID2D1SolidColorBrush> brush;
 static nagi::AudioProvider audio;
 static nagi::MediaProvider media;
 static nagi::MediaState music;
-static bool expanded = false, volumeOverlay = false;
-static bool MusicVisible() { return !volumeOverlay && !music.title.empty(); }
+static bool expanded = false, volumeOverlay = false, powerOverlay = false;
+static SYSTEM_POWER_STATUS powerStatus{};
+static bool powerKnown=false;
+static bool MusicVisible() { return !volumeOverlay && !powerOverlay && !music.title.empty(); }
 static float volume = 0;
 static bool muted = false, hasAudio = false, trayReady = false, hotkeys = false;
 static UINT taskbarCreated;
 constexpr UINT trayMessage = WM_APP + 3;
 constexpr UINT_PTR hideTimer = 1, progressTimer = 2;
-constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4;
+constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6;
 constexpr int upKey = 101, downKey = 102, muteKey = 103;
 
 static bool LightTheme() {
@@ -105,7 +107,15 @@ static void Paint(HWND hwnd) {
         brush->SetColor(fg);
         textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        if (MusicVisible()) {
+        if (powerOverlay) {
+            wchar_t title[40]{};
+            const bool battery=(powerStatus.BatteryFlag & 128)==0 && powerStatus.BatteryFlag!=255;
+            const bool percent=battery && powerStatus.BatteryLifePercent<=100;
+            const wchar_t* label=powerStatus.ACLineStatus==1?L"Power connected":powerStatus.ACLineStatus==0?L"On battery":L"Power status";
+            if (percent) swprintf_s(title,L"%s · %u%%",label,static_cast<unsigned>(powerStatus.BatteryLifePercent));
+            else swprintf_s(title,L"%s",label);
+            target->DrawText(title,static_cast<UINT32>(wcslen(title)),textFormat.Get(),D2D1::RectF(8,0,s.width-8,s.height),brush.Get());
+        } else if (MusicVisible()) {
             auto draw = [&](const std::wstring& text, float left, float top, float right, float bottom, D2D1_COLOR_F color) {
                 if (right<=left || bottom<=top) return;
                 brush->SetColor(color);
@@ -170,7 +180,7 @@ static void Paint(HWND hwnd) {
 }
 static void ShowMusic(HWND hwnd) {
     KillTimer(hwnd,progressTimer);
-    if (volumeOverlay) return;
+    if (volumeOverlay || powerOverlay) return;
     if (music.title.empty()) {
         expanded=false;
         if (trayReady) ShowWindow(hwnd,SW_HIDE);
@@ -183,13 +193,38 @@ static void ShowMusic(HWND hwnd) {
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 static void ShowFlyout(HWND hwnd) {
-    volumeOverlay=true;
+    volumeOverlay=true; powerOverlay=false;
     KillTimer(hwnd,progressTimer);
     hasAudio = audio.Read(volume, muted);
     Position(hwnd);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     InvalidateRect(hwnd, nullptr, FALSE);
     if (trayReady) SetTimer(hwnd, hideTimer, 2200, nullptr);
+}
+static void ShowPower(HWND hwnd) {
+    if (!GetSystemPowerStatus(&powerStatus)) return;
+    powerKnown=true; powerOverlay=true; volumeOverlay=false;
+    KillTimer(hwnd,progressTimer);
+    Position(hwnd);
+    ShowWindow(hwnd,SW_SHOWNOACTIVATE);
+    InvalidateRect(hwnd,nullptr,FALSE);
+    if (trayReady) SetTimer(hwnd,hideTimer,2800,nullptr);
+}
+static void ObservePower(HWND hwnd) {
+    SYSTEM_POWER_STATUS next{};
+    if (!GetSystemPowerStatus(&next)) return;
+    const bool hasBattery=next.BatteryFlag!=255 && !(next.BatteryFlag & 128);
+    const bool acChanged=powerKnown && next.ACLineStatus!=255 && powerStatus.ACLineStatus!=255 && next.ACLineStatus!=powerStatus.ACLineStatus;
+    const bool low=powerKnown && next.ACLineStatus==0 && hasBattery && next.BatteryLifePercent<=20 && powerStatus.BatteryLifePercent>20 && powerStatus.BatteryLifePercent<=100;
+    powerStatus=next; powerKnown=true;
+    if (!volumeOverlay && (acChanged || low)) ShowPower(hwnd);
+}
+static void OpenLyricsFolder(HWND hwnd) {
+    auto path=nagi::LocalLyrics::Directory();
+    if (path.empty()) return;
+    std::error_code ec;
+    std::filesystem::create_directories(path,ec);
+    if (!ec) ShellExecuteW(hwnd,L"open",path.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
 }
 static void Tray(HWND hwnd, bool add) {
     NOTIFYICONDATAW data{sizeof(data)};
@@ -222,6 +257,8 @@ static void Menu(HWND hwnd) {
     if (!menu) return;
     AppendMenuW(menu, MF_STRING, showId, L"Show Nagi");
     AppendMenuW(menu, MF_STRING, muteId, L"Toggle mute");
+    AppendMenuW(menu, MF_STRING, powerId, L"Show power status");
+    AppendMenuW(menu, MF_STRING, lyricsId, L"Open local lyrics folder");
     AppendMenuW(menu, MF_STRING | (hotkeys ? MF_CHECKED : MF_UNCHECKED), replaceId, L"Experimental volume key takeover");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, exitId, L"Exit");
@@ -235,6 +272,8 @@ static void Menu(HWND hwnd) {
     case showId: ShowFlyout(hwnd); break;
     case muteId: audio.ToggleMute(); ShowFlyout(hwnd); break;
     case replaceId: ToggleHotkeys(hwnd); break;
+    case powerId: ShowPower(hwnd); break;
+    case lyricsId: OpenLyricsFolder(hwnd); break;
     case exitId: DestroyWindow(hwnd); break;
     }
 }
@@ -267,6 +306,9 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         else if (w == downKey) audio.Step(false);
         else if (w == muteKey) audio.ToggleMute();
         ShowFlyout(hwnd); return 0;
+    case WM_POWERBROADCAST:
+        if (w==PBT_APMPOWERSTATUSCHANGE || w==PBT_APMRESUMEAUTOMATIC) ObservePower(hwnd);
+        return TRUE;
     case WM_PAINT: Paint(hwnd); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
@@ -284,14 +326,15 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         if (IsWindowVisible(hwnd)) Position(hwnd);
         InvalidateRect(hwnd,nullptr,FALSE); return 0;
     case WM_TIMER:
-        if (w == hideTimer) { KillTimer(hwnd,hideTimer); volumeOverlay=false; ShowMusic(hwnd); }
+        if (w == hideTimer) { KillTimer(hwnd,hideTimer); volumeOverlay=false; powerOverlay=false; ShowMusic(hwnd); }
         else if (w == progressTimer && MusicVisible() && expanded) InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     case WM_MOUSEWHEEL:
-        if (MusicVisible()) return 0;
+        if (MusicVisible() || powerOverlay) return 0;
         audio.Step(GET_WHEEL_DELTA_WPARAM(w)>0); ShowFlyout(hwnd); return 0;
     case WM_LBUTTONUP: {
         const int x = GET_X_LPARAM(l);
+        if (powerOverlay) { powerOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd); return 0; }
         if (MusicVisible()) {
             const float scale=GetDpiForWindow(hwnd)/96.f;
             const float dx=x/scale, dy=GET_Y_LPARAM(l)/scale;
@@ -299,6 +342,10 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
             const float width=bounds.right/scale;
             if (!expanded) { expanded=true; ShowMusic(hwnd); }
             else if (dy<52 && dx>width-44) { expanded=false; ShowMusic(hwnd); }
+            else if (dy>=90 && dy<=106 && dx>=12 && dx<=width-12 && width>24 && music.timelineValid && music.seek) {
+                const auto fraction=std::clamp((dx-12)/(width-24),0.f,1.f);
+                media.Command(nagi::MediaAction::seek,static_cast<long long>(music.durationMs*fraction));
+            }
             else if (dy>=58 && dy<=88 && dx>=12 && dx<width-12) {
                 const int i=static_cast<int>((dx-12)/((width-24)/3));
                 if (i==0 && music.previous) media.Command(nagi::MediaAction::previous);
@@ -315,7 +362,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     case WM_RBUTTONUP: Menu(hwnd); return 0;
     case trayMessage:
         if (l == WM_RBUTTONUP) Menu(hwnd);
-        else if (l == WM_LBUTTONUP) { if (!music.title.empty()) { volumeOverlay=false; KillTimer(hwnd,hideTimer); expanded=!expanded; ShowMusic(hwnd); } else ShowFlyout(hwnd); }
+        else if (l == WM_LBUTTONUP) { if (!music.title.empty()) { volumeOverlay=false; powerOverlay=false; KillTimer(hwnd,hideTimer); expanded=!expanded; ShowMusic(hwnd); } else ShowFlyout(hwnd); }
         return 0;
     case WM_DESTROY:
         KillTimer(hwnd,hideTimer); KillTimer(hwnd,progressTimer); DisableHotkeys(hwnd); media.Stop(); audio.Stop(); Tray(hwnd,false);
@@ -337,6 +384,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
     HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
         wc.lpszClassName,L"Nagi",WS_POPUP,0,0,260,48,nullptr,nullptr,instance,nullptr);
     if (!hwnd) { CoUninitialize(); return 3; }
+    powerKnown=GetSystemPowerStatus(&powerStatus)!=FALSE;
     audio.Start(hwnd); media.Start(hwnd); Tray(hwnd,true); if (!trayReady) ShowFlyout(hwnd);
     MSG message{}; BOOL result;
     while ((result=GetMessageW(&message,nullptr,0,0))>0) {
