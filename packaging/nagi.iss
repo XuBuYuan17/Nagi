@@ -23,3 +23,17 @@ RestartApplications=no
 Source: "..\build\Release\Nagi.exe"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\Nagi"; Filename: "{app}\Nagi.exe"
+
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Existing, Expected: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    Expected := '"' + ExpandConstant('{app}\Nagi.exe') + '"';
+    if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Nagi', Existing) then
+      if CompareText(Existing, Expected) = 0 then
+        RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Nagi');
+  end;
+end;
