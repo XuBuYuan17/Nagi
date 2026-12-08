@@ -18,7 +18,7 @@ inline int selected=0;
 inline constexpr int first=1000,maxRows=7,navId=900;
 inline HWND buttons[maxRows]{},details[maxRows]{};
 inline int D(int x){return MulDiv(x,window?GetDpiForWindow(window):96,96);}
-inline constexpr const wchar_t* categories[]={L"常规",L"音乐与歌词",L"桌面与外观",L"系统活动",L"通知与隐私",L"关于与诊断"};
+inline constexpr const wchar_t* categories[]={L"常规",L"音乐与歌词",L"桌面布局",L"个性化",L"系统活动",L"通知与隐私",L"关于与诊断"};
 inline void Populate(){
     if(!window||!title||selected<0||selected>=static_cast<int>(pages.size()))return;
     SetWindowTextW(title,nagi::i18n::T(categories[selected]));
@@ -46,11 +46,11 @@ inline void RefreshLanguage(){
 inline void SetPages(std::vector<Page> value){pages=std::move(value);if(window&&IsWindowVisible(window))Populate();}
 inline void Layout(){
     RECT r{};GetClientRect(window,&r);
-    const int left=D(150), width=std::max(D(180),static_cast<int>(r.right)-left-D(18));
+    const int left=D(184), width=std::max(D(180),static_cast<int>(r.right)-left-D(18));
     HFONT old=font,oldHeading=heading;
     font=CreateFontW(-D(14),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
     heading=CreateFontW(-D(22),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
-    MoveWindow(nav,D(12),D(12),D(124),std::max(D(100),static_cast<int>(r.bottom)-D(24)),TRUE);
+    MoveWindow(nav,D(12),D(12),D(158),std::max(D(100),static_cast<int>(r.bottom)-D(24)),TRUE);
     SendMessageW(nav,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
     MoveWindow(title,left,D(12),width,D(32),TRUE);
     SendMessageW(title,WM_SETFONT,reinterpret_cast<WPARAM>(heading),TRUE);
