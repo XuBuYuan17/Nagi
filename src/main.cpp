@@ -16,6 +16,7 @@
 #include "media_provider.h"
 #include "visual_theme.h"
 #include "tray_panel.h"
+#include "settings_window.h"
 #include "background.h"
 #include "brightness_control.h"
 #include "notification_provider.h"
@@ -34,27 +35,30 @@ static void ResetTarget() { artworkBitmap.Reset(); artworkSource.reset(); brush.
 static nagi::AudioProvider audio;
 static nagi::BrightnessControl brightnessControl;
 static nagi::NotificationProvider notifications;
-static bool notificationEnabled=false, notificationPreview=false, notificationOverlay=false, sessionLocked=false, sessionEvents=false;
+enum class Overlay { none, volume, power, brightness, activity, notification };
+static Overlay overlay=Overlay::none;
+static bool notificationEnabled=false, notificationPreview=false, sessionLocked=false, sessionEvents=false;
 static nagi::NotificationProvider::Item notificationItem;
-static void ClearNotification(){notificationOverlay=false;notificationItem={};}
+static void SetOverlay(Overlay value){overlay=value;if(value!=Overlay::notification)notificationItem={};}
+static bool HasOverlay(){return overlay!=Overlay::none;}
 static std::wstring audioName, activityText;
-static bool activityOverlay=false, lockHints=false, usbHints=false, rawRegistered=false;
+static bool lockHints=false, usbHints=false, rawRegistered=false;
 static HDEVNOTIFY usbNotify=nullptr;
 static constexpr GUID usbInterface={0xa5dcbf10,0x6530,0x11d2,{0x90,0x1f,0x00,0xc0,0x4f,0xb9,0x51,0xed}};
 static nagi::MediaProvider media;
 static nagi::MediaState music;
-static bool expanded = false, volumeOverlay = false, powerOverlay = false;
+static bool expanded = false;
 static SYSTEM_POWER_STATUS powerStatus{};
 static bool powerKnown=false;
 static bool avoidFullscreen=true, suppressed=false;
 static bool showMusicEnabled=true, showAudioEnabled=true, showPowerEnabled=true, bottomAnchor=false, primaryMonitor=false, showBrightnessEnabled=true;
-static bool brightnessOverlay=false, brightnessKnown=false;
+static bool brightnessKnown=false;
 static DWORD brightness=0;
 static HPOWERNOTIFY brightnessNotify=nullptr;
 // GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS
 static constexpr GUID brightnessGuid={0x8ffee2c6,0x2d01,0x46be,{0xad,0xb9,0x39,0x8a,0xdd,0xc5,0xb4,0xff}};
 static HANDLE instanceMutex=nullptr;
-static bool MusicVisible() { return showMusicEnabled && !volumeOverlay && !powerOverlay && !brightnessOverlay && !activityOverlay && !music.title.empty(); }
+static bool MusicVisible() { return showMusicEnabled && !HasOverlay() && !music.title.empty(); }
 static float volume = 0;
 static bool muted = false, hasAudio = false, trayReady = false, hotkeys = false;
 static UINT taskbarCreated;
@@ -65,7 +69,9 @@ constexpr UINT takeoverCheck=WM_APP+24;
 static bool paused=false, panelShortcut=false;
 static std::wstring selectedPlayer;
 static bool startupEnabled=false;
-static ULONGLONG pauseDeadline=0;
+static ULONGLONG pauseDeadline=0, overlayDeadline=0;
+static bool progressArmed=false,desktopArmed=false;
+static bool draggingVolume=false;
 constexpr UINT trayMessage = WM_APP + 3;
 constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3, pauseTimer = 4;
 constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, lockId=23, usbId=24, soundSettingsId=25, brightnessUpId=26, brightnessDownId=27, displaySettingsId=28, bluetoothSettingsId=29, outputsId=31, notificationId=32, previewId=33, notificationSettingsId=34, notificationDemoId=35, systemAudioId=36, mirrorAudioId=37, openPanelId=38, playerBaseId = 200;
@@ -136,8 +142,8 @@ static void Position(HWND hwnd) {
         if (bottomAnchor && work.bottom==info.rcMonitor.bottom) work.bottom-=MulDiv(12,dpi,96);
         if (!bottomAnchor && work.top==info.rcMonitor.top) work.top+=MulDiv(12,dpi,96);
     }
-    const int width = std::min(MulDiv((MusicVisible() || notificationOverlay) ? 340 : 260, dpi, 96), static_cast<int>(work.right - work.left));
-    const int height = std::min(MulDiv(MusicVisible() ? (expanded ? 208 : 38) : notificationOverlay?84:48, dpi, 96), static_cast<int>(work.bottom - work.top));
+    const int width = std::min(MulDiv((MusicVisible() || (overlay==Overlay::notification)) ? 340 : 260, dpi, 96), static_cast<int>(work.right - work.left));
+    const int height = std::min(MulDiv(MusicVisible() ? (expanded ? 208 : 38) : (overlay==Overlay::notification)?84:48, dpi, 96), static_cast<int>(work.bottom - work.top));
     const int margin = MulDiv(10, dpi, 96);
     if (width<=0 || height<=0) return;
     const int x=work.left+(work.right-work.left-width)/2;
@@ -213,7 +219,7 @@ static void Paint(HWND hwnd) {
         brush->SetColor(fg);
         textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        if(activityOverlay && notificationOverlay) {
+        if((overlay==Overlay::notification)) {
             textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             brush->SetColor(accent);
@@ -225,11 +231,11 @@ static void Paint(HWND hwnd) {
             target->DrawText(title.c_str(),static_cast<UINT32>(title.size()),textFormat.Get(),D2D1::RectF(14,27,s.width-14,52),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
             const auto body=notificationItem.body.empty()?std::wstring(L"点击关闭 · 系统通知仍会保留"):notificationItem.body;
             target->DrawText(body.c_str(),static_cast<UINT32>(body.size()),textFormat.Get(),D2D1::RectF(14,52,s.width-14,78),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        } else if(activityOverlay) {
+        } else if((overlay==Overlay::activity || overlay==Overlay::notification)) {
             textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             target->DrawText(activityText.c_str(),static_cast<UINT32>(activityText.size()),textFormat.Get(),
                 D2D1::RectF(10,0,s.width-10,s.height),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        } else if (brightnessOverlay) {
+        } else if ((overlay==Overlay::brightness)) {
             wchar_t label[32]{};
             swprintf_s(label,L"亮度 · %u%%",static_cast<unsigned>(brightness));
             Icon(G::sun,14,7,20,accent);brush->SetColor(fg);
@@ -238,7 +244,7 @@ static void Paint(HWND hwnd) {
             target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(16,s.height-12,s.width-16,s.height-9),1.5f,1.5f),brush.Get());
             brush->SetColor(accent);
             if (brightness>0) target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(16,s.height-12,16+(s.width-32)*brightness/100.f,s.height-9),1.5f,1.5f),brush.Get());
-        } else if (powerOverlay) {
+        } else if ((overlay==Overlay::power)) {
             wchar_t title[40]{};
             const bool battery=(powerStatus.BatteryFlag & 128)==0 && powerStatus.BatteryFlag!=255;
             const bool percent=battery && powerStatus.BatteryLifePercent<=100;
@@ -341,49 +347,59 @@ static bool IsFullscreen(HWND hwnd,bool anyMonitor=false) {
     return bounds.left<=screen.left+2 && bounds.top<=screen.top+2 && bounds.right>=screen.right-2 && bounds.bottom>=screen.bottom-2;
 }
 static void DisableHotkeys(HWND hwnd);
+static void ProgressTimer(HWND hwnd,bool enable) {
+    if(enable==progressArmed)return;
+    if(enable)progressArmed=SetTimer(hwnd,progressTimer,1000,nullptr)!=0;
+    else {KillTimer(hwnd,progressTimer);progressArmed=false;}
+}
+static void DesktopTimer(HWND hwnd,bool enable) {
+    if(enable==desktopArmed)return;
+    if(enable)desktopArmed=SetTimer(hwnd,desktopTimer,500,nullptr)!=0;
+    else {KillTimer(hwnd,desktopTimer);desktopArmed=false;}
+}
+static void CancelOverlayTimer(HWND hwnd){KillTimer(hwnd,hideTimer);overlayDeadline=0;}
 static void Reveal(HWND hwnd) {
     if ((paused || sessionLocked) && trayReady) { if(sessionLocked)DisableHotkeys(hwnd);ShowWindow(hwnd,SW_HIDE);return; }
     if (trayReady) {
-        SetTimer(hwnd,desktopTimer,500,nullptr);
+        DesktopTimer(hwnd,avoidFullscreen || hotkeys);
         if (IsFullscreen(hwnd)) { suppressed=true; ShowWindow(hwnd,SW_HIDE); return; }
     }
     suppressed=false;
     if (!IsWindowVisible(hwnd)) ShowWindow(hwnd,SW_SHOWNOACTIVATE);
 }
 static void ShowMusic(HWND hwnd) {
-    KillTimer(hwnd,progressTimer);
-    if ((paused || sessionLocked) && trayReady) return;
-    if (volumeOverlay || powerOverlay || brightnessOverlay || activityOverlay) return;
+    if ((paused || sessionLocked) && trayReady) {ProgressTimer(hwnd,false);return;}
+    if (HasOverlay()) {ProgressTimer(hwnd,false);return;}
     if (!showMusicEnabled || music.title.empty()) {
-        expanded=false;
-        if (trayReady) { KillTimer(hwnd,desktopTimer); suppressed=false; ShowWindow(hwnd,SW_HIDE); }
+        expanded=false;ProgressTimer(hwnd,false);
+        if (trayReady) { DesktopTimer(hwnd,false); suppressed=false; ShowWindow(hwnd,SW_HIDE); }
         else { Position(hwnd); InvalidateRect(hwnd,nullptr,FALSE); }
         return;
     }
     Position(hwnd);
     Reveal(hwnd);
-    if (!suppressed && expanded && music.playing && music.timelineValid) SetTimer(hwnd,progressTimer,1000,nullptr);
+    ProgressTimer(hwnd,!suppressed && expanded && music.playing && music.timelineValid);
     InvalidateRect(hwnd,nullptr,FALSE);
+}
+static void PresentOverlay(HWND hwnd,UINT duration) {
+    ProgressTimer(hwnd,false);
+    Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);
+    if(trayReady){
+        overlayDeadline=GetTickCount64()+duration;
+        if(!SetTimer(hwnd,hideTimer,duration,nullptr)){CancelOverlayTimer(hwnd);SetOverlay(Overlay::none);ShowMusic(hwnd);}
+    }
 }
 static void ShowFlyout(HWND hwnd) {
     if((paused || sessionLocked) && trayReady)return;
-    volumeOverlay=true; powerOverlay=false; brightnessOverlay=false; activityOverlay=false;ClearNotification();
-    KillTimer(hwnd,progressTimer);
+    SetOverlay(Overlay::volume);
     hasAudio = audio.Read(volume, muted);
-    Position(hwnd);
-    Reveal(hwnd);
-    InvalidateRect(hwnd, nullptr, FALSE);
-    if (trayReady && !SetTimer(hwnd,hideTimer,2200,nullptr)) { volumeOverlay=false;ShowMusic(hwnd); }
+    PresentOverlay(hwnd,2200);
 }
 static void ShowPower(HWND hwnd) {
     if((paused || sessionLocked) && trayReady)return;
     if (!GetSystemPowerStatus(&powerStatus)) return;
-    powerKnown=true; powerOverlay=true; volumeOverlay=false; brightnessOverlay=false; activityOverlay=false;ClearNotification();
-    KillTimer(hwnd,progressTimer);
-    Position(hwnd);
-    Reveal(hwnd);
-    InvalidateRect(hwnd,nullptr,FALSE);
-    if (trayReady) SetTimer(hwnd,hideTimer,2800,nullptr);
+    powerKnown=true;SetOverlay(Overlay::power);
+    PresentOverlay(hwnd,2800);
 }
 static void ObservePower(HWND hwnd) {
     SYSTEM_POWER_STATUS next{};
@@ -392,7 +408,7 @@ static void ObservePower(HWND hwnd) {
     const bool acChanged=powerKnown && next.ACLineStatus!=255 && powerStatus.ACLineStatus!=255 && next.ACLineStatus!=powerStatus.ACLineStatus;
     const bool low=powerKnown && next.ACLineStatus==0 && hasBattery && next.BatteryLifePercent<=20 && powerStatus.BatteryLifePercent>20 && powerStatus.BatteryLifePercent<=100;
     powerStatus=next; powerKnown=true;
-    if (showPowerEnabled && !volumeOverlay && (acChanged || low)) ShowPower(hwnd);
+    if (showPowerEnabled && !(overlay==Overlay::volume) && (acChanged || low)) ShowPower(hwnd);
 }
 static void ObserveBrightness(HWND hwnd, LPARAM param) {
     if (!param) return;
@@ -402,27 +418,24 @@ static void ObserveBrightness(HWND hwnd, LPARAM param) {
     if (value>100) return;
     const bool changed=brightnessKnown && value!=brightness;
     brightness=value; brightnessKnown=true;
-    if (!changed || paused || sessionLocked || !showBrightnessEnabled || volumeOverlay || powerOverlay) return;
-    brightnessOverlay=true;activityOverlay=false;ClearNotification();
-    KillTimer(hwnd,progressTimer);
-    Position(hwnd); Reveal(hwnd); InvalidateRect(hwnd,nullptr,FALSE);
-    if (trayReady) SetTimer(hwnd,hideTimer,2200,nullptr);
+    if (!changed || paused || sessionLocked || !showBrightnessEnabled || (overlay==Overlay::volume) || (overlay==Overlay::power)) return;
+    SetOverlay(Overlay::brightness);
+    PresentOverlay(hwnd,2200);
 }
 static void ShowActivity(HWND hwnd,const std::wstring& text) {
-    if(paused || sessionLocked || !trayReady || volumeOverlay || powerOverlay || brightnessOverlay)return;
-    if(notificationOverlay)return;
-    activityText=text;activityOverlay=true;
-    KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);
-    SetTimer(hwnd,hideTimer,1900,nullptr);
+    if(paused || sessionLocked || !trayReady || (overlay==Overlay::volume) || (overlay==Overlay::power) || (overlay==Overlay::brightness))return;
+    if((overlay==Overlay::notification))return;
+    activityText=text;SetOverlay(Overlay::activity);
+    PresentOverlay(hwnd,1900);
 }
 static void ShowNotification(HWND hwnd,nagi::NotificationProvider::Item item) {
-    if(paused||sessionLocked||!trayReady||volumeOverlay||powerOverlay||brightnessOverlay)return;
+    if(paused||sessionLocked||!trayReady||(overlay==Overlay::volume)||(overlay==Overlay::power)||(overlay==Overlay::brightness))return;
     QUERY_USER_NOTIFICATION_STATE quiet{};
     if(FAILED(SHQueryUserNotificationState(&quiet))||quiet!=QUNS_ACCEPTS_NOTIFICATIONS)return;
     if(IsFullscreen(hwnd))return;
-    notificationItem=std::move(item);notificationOverlay=true;activityOverlay=true;
-    KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);
-    if(suppressed || !SetTimer(hwnd,hideTimer,4500,nullptr)){ClearNotification();activityOverlay=false;ShowMusic(hwnd);}
+    notificationItem=std::move(item);SetOverlay(Overlay::notification);
+    PresentOverlay(hwnd,4500);
+    if(suppressed){CancelOverlayTimer(hwnd);SetOverlay(Overlay::none);ShowMusic(hwnd);}
 }
 static bool ConfigureLockHints(HWND hwnd,bool enabled) {
     RAWINPUTDEVICE device{1,6,static_cast<DWORD>(enabled?RIDEV_INPUTSINK:RIDEV_REMOVE),enabled?hwnd:nullptr};
@@ -550,7 +563,7 @@ static void SetAudioMode(HWND hwnd,int mode) {
         DisableHotkeys(hwnd);showAudioEnabled=mode==1;
     }
     SaveSetting(hwnd,L"audio",showAudioEnabled);
-    if(!showAudioEnabled && volumeOverlay){volumeOverlay=false;KillTimer(hwnd,hideTimer);ShowMusic(hwnd);}
+    if(!showAudioEnabled && (overlay==Overlay::volume)){SetOverlay(Overlay::none);CancelOverlayTimer(hwnd);ShowMusic(hwnd);}
 }
 static std::filesystem::path ZTMarker() {
     auto dir=nagi::LocalLyrics::Directory();
@@ -584,8 +597,8 @@ static void ToggleZTBridge(HWND hwnd) {
 static void SetPaused(HWND hwnd,bool value,unsigned minutes=0) {
     if(value && !trayReady)return;
     paused=value;pauseDeadline=0;
-    KillTimer(hwnd,pauseTimer);KillTimer(hwnd,hideTimer);KillTimer(hwnd,progressTimer);KillTimer(hwnd,desktopTimer);
-    volumeOverlay=powerOverlay=brightnessOverlay=activityOverlay=false;ClearNotification();suppressed=false;
+    KillTimer(hwnd,pauseTimer);CancelOverlayTimer(hwnd);ProgressTimer(hwnd,false);DesktopTimer(hwnd,false);
+    SetOverlay(Overlay::none);suppressed=false;
     if(paused) {
         // Never intercept hardware volume keys while the island is hidden.
         DisableHotkeys(hwnd);
@@ -608,8 +621,8 @@ static void SetPanelShortcut(HWND hwnd,bool enabled,bool persist) {
     if(persist)SaveSetting(hwnd,L"panel_shortcut",panelShortcut);
 }
 static void DismissNotification(HWND hwnd) {
-    if(!notificationOverlay)return;
-    ClearNotification();activityOverlay=false;KillTimer(hwnd,hideTimer);ShowMusic(hwnd);
+    if(!(overlay==Overlay::notification))return;
+    SetOverlay(Overlay::none);CancelOverlayTimer(hwnd);ShowMusic(hwnd);
 }
 static void NotificationResult(HWND hwnd,nagi::NotificationProvider::Result result,bool interactive) {
     using R=nagi::NotificationProvider::Result;
@@ -706,13 +719,13 @@ static void ExecuteCommand(HWND hwnd,UINT command) {
             MessageBoxW(hwnd,L"亮度调节正忙或不可用。",L"Nagi",MB_OK|MB_ICONINFORMATION);
         break;
     }
-    case fullscreenId: avoidFullscreen=!avoidFullscreen; SaveSetting(hwnd,L"avoid_fullscreen",avoidFullscreen); if (volumeOverlay || powerOverlay || brightnessOverlay || activityOverlay) Reveal(hwnd); else ShowMusic(hwnd); break;
+    case fullscreenId: avoidFullscreen=!avoidFullscreen; SaveSetting(hwnd,L"avoid_fullscreen",avoidFullscreen); if (HasOverlay()) Reveal(hwnd); else ShowMusic(hwnd); break;
     case musicSettingId: showMusicEnabled=!showMusicEnabled; SaveSetting(hwnd,L"music",showMusicEnabled); ShowMusic(hwnd); break;
     case audioSettingId: SetAudioMode(hwnd,showAudioEnabled?0:1);break;
     case systemAudioId: SetAudioMode(hwnd,0);break;
     case mirrorAudioId: SetAudioMode(hwnd,1);break;
-    case powerSettingId: showPowerEnabled=!showPowerEnabled; SaveSetting(hwnd,L"power",showPowerEnabled); if (!showPowerEnabled && powerOverlay) {powerOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd);} break;
-    case brightnessSettingId: showBrightnessEnabled=!showBrightnessEnabled; SaveSetting(hwnd,L"brightness",showBrightnessEnabled); if (!showBrightnessEnabled && brightnessOverlay) {brightnessOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd);} break;
+    case powerSettingId: showPowerEnabled=!showPowerEnabled; SaveSetting(hwnd,L"power",showPowerEnabled); if (!showPowerEnabled && (overlay==Overlay::power)) {SetOverlay(Overlay::none); CancelOverlayTimer(hwnd); ShowMusic(hwnd);} break;
+    case brightnessSettingId: showBrightnessEnabled=!showBrightnessEnabled; SaveSetting(hwnd,L"brightness",showBrightnessEnabled); if (!showBrightnessEnabled && (overlay==Overlay::brightness)) {SetOverlay(Overlay::none); CancelOverlayTimer(hwnd); ShowMusic(hwnd);} break;
     case bottomSettingId: bottomAnchor=!bottomAnchor; SaveSetting(hwnd,L"bottom_anchor",bottomAnchor); Position(hwnd); break;
     case primarySettingId: primaryMonitor=!primaryMonitor; SaveSetting(hwnd,L"primary_monitor",primaryMonitor); Position(hwnd); break;
     case showId: ShowFlyout(hwnd); break;
@@ -851,11 +864,11 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         return 0;
     case nagi::audio_changed:
         if(hotkeys&&!CanTakeOver(hwnd)){DisableHotkeys(hwnd);UpdateTrayPanel();}
-        if (showAudioEnabled || volumeOverlay) ShowFlyout(hwnd); return 0;
+        if (showAudioEnabled || (overlay==Overlay::volume)) ShowFlyout(hwnd); return 0;
     case nagi::audio_device_changed:
         audio.Rebind();audioName=audio.DefaultName();
         if(hotkeys) {DisableHotkeys(hwnd);UpdateTrayPanel();}
-        if (showAudioEnabled || volumeOverlay) ShowFlyout(hwnd); return 0;
+        if (showAudioEnabled || (overlay==Overlay::volume)) ShowFlyout(hwnd); return 0;
     case takeoverCheck:
         if(hotkeys&&!CanTakeOver(hwnd)){DisableHotkeys(hwnd);UpdateTrayPanel();}
         return 0;
@@ -872,7 +885,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         return 0;
     case nagi::notification_added: {
         if(!notifications.CheckAccess()){notificationEnabled=false;DismissNotification(hwnd);return 0;}
-        if(paused||sessionLocked||volumeOverlay||powerOverlay||brightnessOverlay)return 0;
+        if(paused||sessionLocked||(overlay==Overlay::volume)||(overlay==Overlay::power)||(overlay==Overlay::brightness))return 0;
         QUERY_USER_NOTIFICATION_STATE quiet{};
         if(FAILED(SHQueryUserNotificationState(&quiet))||quiet!=QUNS_ACCEPTS_NOTIFICATIONS||IsFullscreen(hwnd))return 0;
         nagi::NotificationProvider::Item item;
@@ -883,8 +896,8 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     case WM_WTSSESSION_CHANGE:
         if(w==WTS_SESSION_LOCK||w==WTS_SESSION_LOGOFF||w==WTS_CONSOLE_DISCONNECT||w==WTS_REMOTE_DISCONNECT){
             sessionLocked=true;DisableHotkeys(hwnd);
-            volumeOverlay=powerOverlay=brightnessOverlay=activityOverlay=false;ClearNotification();
-            KillTimer(hwnd,hideTimer);KillTimer(hwnd,progressTimer);KillTimer(hwnd,desktopTimer);
+            SetOverlay(Overlay::none);
+            CancelOverlayTimer(hwnd);ProgressTimer(hwnd,false);DesktopTimer(hwnd,false);
             ShowWindow(hwnd,SW_HIDE);nagi::tray::Hide();
         } else if(w==WTS_SESSION_UNLOCK){sessionLocked=false;ShowMusic(hwnd);}
         return 0;
@@ -892,7 +905,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         brightnessControl.Complete();
         if(w) {
             brightness=static_cast<DWORD>(l);brightnessKnown=true;
-            if(!paused&&!sessionLocked){volumeOverlay=powerOverlay=activityOverlay=false;ClearNotification();brightnessOverlay=true;KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);if(trayReady)SetTimer(hwnd,hideTimer,2200,nullptr);}
+            if(!paused&&!sessionLocked){SetOverlay(Overlay::brightness);PresentOverlay(hwnd,2200);}
         } else if(!paused)MessageBoxW(hwnd,L"此显示器不支持可用的 DDC/CI 亮度控制，请使用 Windows 显示设置。",L"Nagi",MB_OK|MB_ICONINFORMATION);
         return 0;
     case WM_INPUT:
@@ -941,27 +954,33 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
             } else KillTimer(hwnd,pauseTimer);
             return 0;
         }
-        if (w == hideTimer) { KillTimer(hwnd,hideTimer); volumeOverlay=false; powerOverlay=false; brightnessOverlay=false; activityOverlay=false;ClearNotification(); ShowMusic(hwnd); }
+        if (w == hideTimer) {
+            if(!overlayDeadline || !HasOverlay()){CancelOverlayTimer(hwnd);return 0;}
+            const auto now=GetTickCount64();
+            if(draggingVolume){overlayDeadline=now+2200;return 0;}
+            if(now<overlayDeadline){SetTimer(hwnd,hideTimer,static_cast<UINT>(overlayDeadline-now),nullptr);return 0;}
+            CancelOverlayTimer(hwnd);SetOverlay(Overlay::none);ShowMusic(hwnd);
+        }
         else if (w == progressTimer && MusicVisible() && expanded && !suppressed) InvalidateRect(hwnd,nullptr,FALSE);
         else if (w == desktopTimer) {
             const bool hide=IsFullscreen(hwnd);
             if(hotkeys&&!CanTakeOver(hwnd)){DisableHotkeys(hwnd);UpdateTrayPanel();}
             if (hide && !suppressed) {
-                if(notificationOverlay){DismissNotification(hwnd);}
-                suppressed=true; KillTimer(hwnd,progressTimer); ShowWindow(hwnd,SW_HIDE);
+                if((overlay==Overlay::notification)){DismissNotification(hwnd);}
+                suppressed=true; ProgressTimer(hwnd,false); ShowWindow(hwnd,SW_HIDE);
             }
             else if (!hide && suppressed) {
                 suppressed=false;
-                if (volumeOverlay || powerOverlay || brightnessOverlay || activityOverlay) Reveal(hwnd); else ShowMusic(hwnd);
+                if (HasOverlay()) Reveal(hwnd); else ShowMusic(hwnd);
             }
         }
         return 0;
     case WM_MOUSEWHEEL:
-        if (MusicVisible() || powerOverlay || brightnessOverlay || activityOverlay) return 0;
+        if (MusicVisible() || (overlay==Overlay::power) || (overlay==Overlay::brightness) || (overlay==Overlay::activity || overlay==Overlay::notification)) return 0;
         audio.Step(GET_WHEEL_DELTA_WPARAM(w)>0); ShowFlyout(hwnd); return 0;
     case WM_LBUTTONUP: {
         const int x = GET_X_LPARAM(l);
-        if (powerOverlay || brightnessOverlay || activityOverlay) { powerOverlay=false; brightnessOverlay=false; activityOverlay=false;ClearNotification(); KillTimer(hwnd,hideTimer); ShowMusic(hwnd); return 0; }
+        if ((overlay==Overlay::power) || (overlay==Overlay::brightness) || (overlay==Overlay::activity || overlay==Overlay::notification)) { SetOverlay(Overlay::none); CancelOverlayTimer(hwnd); ShowMusic(hwnd); return 0; }
         if (MusicVisible()) {
             const float scale=GetDpiForWindow(hwnd)/96.f;
             const float dx=x/scale, dy=GET_Y_LPARAM(l)/scale;
@@ -999,14 +1018,14 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     }
     case WM_DESTROY:
         DisableHotkeys(hwnd);takeoverHost=nullptr;
-        nagi::tray::Destroy();notifications.Stop();ClearNotification();
+        nagi::tray::Destroy();notifications.Stop();SetOverlay(Overlay::none);
         if(sessionEvents)WTSUnRegisterSessionNotification(hwnd);
         KillTimer(hwnd,pauseTimer);UnregisterHotKey(hwnd,panelKey);
         if(rawRegistered)ConfigureLockHints(hwnd,false);
         if(usbNotify)ConfigureUsbHints(hwnd,false);
         brightnessControl.Stop();
         if (brightnessNotify) UnregisterPowerSettingNotification(brightnessNotify);
-        KillTimer(hwnd,hideTimer); KillTimer(hwnd,progressTimer); KillTimer(hwnd,desktopTimer); DisableHotkeys(hwnd); media.Stop(); audio.Stop(); Tray(hwnd,false);
+        CancelOverlayTimer(hwnd); ProgressTimer(hwnd,false); DesktopTimer(hwnd,false); DisableHotkeys(hwnd); media.Stop(); audio.Stop(); Tray(hwnd,false);
         PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(hwnd,message,w,l);
