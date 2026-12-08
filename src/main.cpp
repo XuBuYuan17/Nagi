@@ -1,4 +1,5 @@
 #include <windows.h>
+#include "i18n.h"
 #include <windowsx.h>
 #include <shellapi.h>
 #include <d2d1.h>
@@ -102,14 +103,14 @@ static void SaveNumber(HWND hwnd,const wchar_t* name,int value) {
     std::error_code ec;
     if (!path.empty()) std::filesystem::create_directories(path.parent_path(),ec);
     if (path.empty() || ec || !WritePrivateProfileStringW(L"Nagi",name,std::to_wstring(value).c_str(),path.c_str()))
-        MessageBoxW(hwnd,L"配置保存失败，本次运行仍然有效。",L"Nagi",MB_OK|MB_ICONWARNING);
+        MessageBoxW(hwnd,nagi::i18n::T(L"配置保存失败，本次运行仍然有效。"),L"Nagi",MB_OK|MB_ICONWARNING);
 }
 static void SaveSetting(HWND hwnd,const wchar_t* name,bool value){SaveNumber(hwnd,name,value?1:0);}
 static void SaveExcludedApp(HWND hwnd,const std::wstring& name){
     const auto path=SettingsPath();std::error_code ec;
     if(!path.empty())std::filesystem::create_directories(path.parent_path(),ec);
     if(path.empty()||ec||!WritePrivateProfileStringW(L"Nagi",L"excluded_notification_app",name.c_str(),path.c_str())){
-        MessageBoxW(hwnd,L"通知过滤设置保存失败。",L"Nagi",MB_OK|MB_ICONWARNING);return;
+        MessageBoxW(hwnd,nagi::i18n::T(L"通知过滤设置保存失败。"),L"Nagi",MB_OK|MB_ICONWARNING);return;
     }
     excludedNotificationApp=name;
 }
@@ -119,7 +120,7 @@ static void SavePlayer(HWND hwnd,const std::wstring& app) {
     std::error_code ec;
     if(!path.empty())std::filesystem::create_directories(path.parent_path(),ec);
     if(path.empty()||ec||!WritePrivateProfileStringW(L"Nagi",L"preferred_player",app.c_str(),path.c_str()))
-        MessageBoxW(hwnd,L"无法保存播放器偏好。",L"Nagi",MB_OK|MB_ICONWARNING);
+        MessageBoxW(hwnd,nagi::i18n::T(L"无法保存播放器偏好。"),L"Nagi",MB_OK|MB_ICONWARNING);
     media.Select(app);
 }
 static void LoadSettings() {
@@ -296,9 +297,9 @@ static void Paint(HWND hwnd) {
             const auto& app=notificationItem.app;
             target->DrawText(app.c_str(),static_cast<UINT32>(app.size()),textFormat.Get(),D2D1::RectF(36,5,s.width-14,27),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
             brush->SetColor(fg);
-            const auto title=notificationItem.title.empty()?std::wstring(L"收到新通知"):notificationItem.title;
+            const auto title=notificationItem.title.empty()?std::wstring(nagi::i18n::T(L"收到新通知")):notificationItem.title;
             target->DrawText(title.c_str(),static_cast<UINT32>(title.size()),textFormat.Get(),D2D1::RectF(14,27,s.width-14,52),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            const auto body=notificationItem.body.empty()?std::wstring(L"点击关闭 · 系统通知仍会保留"):notificationItem.body;
+            const auto body=notificationItem.body.empty()?std::wstring(nagi::i18n::T(L"点击关闭 · 系统通知仍会保留")):notificationItem.body;
             target->DrawText(body.c_str(),static_cast<UINT32>(body.size()),textFormat.Get(),D2D1::RectF(14,52,s.width-14,78),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
         } else if((overlay==Overlay::activity || overlay==Overlay::notification)) {
             textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -306,7 +307,7 @@ static void Paint(HWND hwnd) {
                 D2D1::RectF(10,0,s.width-10,s.height),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
         } else if ((overlay==Overlay::brightness)) {
             wchar_t label[32]{};
-            swprintf_s(label,L"亮度 · %u%%",static_cast<unsigned>(brightness));
+            swprintf_s(label,nagi::i18n::T(L"亮度 · %u%%"),static_cast<unsigned>(brightness));
             Icon(G::sun,14,7,20,accent);brush->SetColor(fg);
             target->DrawText(label,static_cast<UINT32>(wcslen(label)),textFormat.Get(),D2D1::RectF(38,0,s.width-12,s.height-9),brush.Get());
             brush->SetColor(track);
@@ -317,7 +318,7 @@ static void Paint(HWND hwnd) {
             wchar_t title[40]{};
             const bool battery=(powerStatus.BatteryFlag & 128)==0 && powerStatus.BatteryFlag!=255;
             const bool percent=battery && powerStatus.BatteryLifePercent<=100;
-            const wchar_t* label=powerStatus.ACLineStatus==1?L"已连接电源":powerStatus.ACLineStatus==0?L"电池供电":L"电源状态";
+            const wchar_t* label=powerStatus.ACLineStatus==1?nagi::i18n::T(L"已连接电源"):powerStatus.ACLineStatus==0?nagi::i18n::T(L"电池供电"):nagi::i18n::T(L"电源状态");
             if (percent) swprintf_s(title,L"%s · %u%%",label,static_cast<unsigned>(powerStatus.BatteryLifePercent));
             else swprintf_s(title,L"%s",label);
             Icon(G::battery,14,(s.height-22)/2,22,accent);brush->SetColor(fg);
@@ -370,14 +371,14 @@ static void Paint(HWND hwnd) {
                     target->DrawLine(D2D1::Point2F(12,98),D2D1::Point2F(12+(s.width-24)*ratio,98),brush.Get(),2.f);
                 }
                 textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                draw(L"接下来播放",14,101,s.width-14,123,accent);
-                if (music.next.empty()) draw(L"当前播放器未提供待播队列",14,125,s.width-14,151,fg);
+                draw(nagi::i18n::T(L"接下来播放"),14,101,s.width-14,123,accent);
+                if (music.next.empty()) draw(nagi::i18n::T(L"当前播放器未提供待播队列"),14,125,s.width-14,151,fg);
                 else for (size_t i=0;i<music.next.size();++i)
                     draw(std::to_wstring(i+1)+L"  "+music.next[i],14,125+i*24.f,s.width-14,149+i*24.f,fg);
             }
         } else if (hasAudio && s.width >= 130) {
             wchar_t label[24]{};
-            swprintf_s(label, muted ? L"已静音" : L"%d%%", static_cast<int>(volume * 100 + .5f));
+            swprintf_s(label, muted ? nagi::i18n::T(L"已静音") : L"%d%%", static_cast<int>(volume * 100 + .5f));
             Icon(muted?G::mute:G::volume,20,audioName.empty()?(s.height-22)/2:4,22,fg);
             if(!audioName.empty()) {
                 textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -524,9 +525,9 @@ static void OnRawInput(HWND hwnd,HRAWINPUT handle) {
        input.header.dwType!=RIM_TYPEKEYBOARD || !(input.data.keyboard.Flags&RI_KEY_BREAK))return;
     // Only show key-release events for three lock keys; never retain or transmit input.
     switch(input.data.keyboard.VKey) {
-    case VK_CAPITAL: ShowActivity(hwnd,L"Caps Lock · 已按下");break;
-    case VK_NUMLOCK: ShowActivity(hwnd,L"Num Lock · 已按下");break;
-    case VK_SCROLL: ShowActivity(hwnd,L"Scroll Lock · 已按下");break;
+    case VK_CAPITAL: ShowActivity(hwnd,nagi::i18n::T(L"Caps Lock · 已按下"));break;
+    case VK_NUMLOCK: ShowActivity(hwnd,nagi::i18n::T(L"Num Lock · 已按下"));break;
+    case VK_SCROLL: ShowActivity(hwnd,nagi::i18n::T(L"Scroll Lock · 已按下"));break;
     }
 }
 static bool ConfigureUsbHints(HWND hwnd,bool enabled) {
@@ -539,15 +540,15 @@ static bool ConfigureUsbHints(HWND hwnd,bool enabled) {
 }
 static void OpenSystemSettings(HWND hwnd,const wchar_t* uri) {
     if(reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd,L"open",uri,nullptr,nullptr,SW_SHOWNORMAL))<=32)
-        MessageBoxW(hwnd,L"无法打开 Windows 设置。",L"Nagi",MB_OK|MB_ICONINFORMATION);
+        MessageBoxW(hwnd,nagi::i18n::T(L"无法打开 Windows 设置。"),L"Nagi",MB_OK|MB_ICONINFORMATION);
 }
 static void ShowOutputs(HWND hwnd) {
-    std::wstring list=L"可用音频输出设备\n\n";
+    std::wstring list=nagi::i18n::T(L"可用音频输出设备\n\n");
     auto outputs=audio.Outputs();
-    if(outputs.empty())list+=L"未找到可用设备。";
+    if(outputs.empty())list+=nagi::i18n::T(L"未找到可用设备。");
     for(const auto& item:outputs)list+=(item.current?L"● ":L"○ ")+item.name+L"\n";
-    list+=L"\n前往 Windows 声音设置切换默认设备？";
-    if(MessageBoxW(hwnd,list.c_str(),L"Nagi · 音频输出",MB_YESNO|MB_ICONINFORMATION)==IDYES)
+    list+=nagi::i18n::T(L"\n前往 Windows 声音设置切换默认设备？");
+    if(MessageBoxW(hwnd,list.c_str(),nagi::i18n::T(L"Nagi · 音频输出"),MB_YESNO|MB_ICONINFORMATION)==IDYES)
         OpenSystemSettings(hwnd,L"ms-settings:sound");
 }
 static void OpenLyricsFolder(HWND hwnd) {
@@ -568,7 +569,7 @@ static void Tray(HWND hwnd, bool add) {
     data.uCallbackMessage = trayMessage;
     if(add&&!trayIcon)trayIcon=CreateTrayIcon();
     data.hIcon = trayIcon?trayIcon:LoadIconW(nullptr, IDI_APPLICATION);
-    wcscpy_s(data.szTip, L"Nagi · 后台运行");
+    wcscpy_s(data.szTip, nagi::i18n::T(L"Nagi · 后台运行"));
     trayReady = add && Shell_NotifyIconW(NIM_ADD, &data);
     trayV4=false;
     if(trayReady){data.uVersion=NOTIFYICON_VERSION_4;trayV4=Shell_NotifyIconW(NIM_SETVERSION,&data)!=FALSE;}
@@ -604,9 +605,9 @@ static void SetAudioMode(HWND hwnd,int mode) {
     // 0: Windows only; 1: mirror; 2: experimental session-only volume key takeover.
     if(mode==2) {
         if(hotkeys)return;
-        if(MessageBoxW(hwnd,L"临时接管三个音量按键？此功能不保证隐藏系统原生浮窗。暂停、锁屏、全屏避让或音频故障时会解除接管。",L"Nagi",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        if(MessageBoxW(hwnd,nagi::i18n::T(L"临时接管三个音量按键？此功能不保证隐藏系统原生浮窗。暂停、锁屏、全屏避让或音频故障时会解除接管。"),L"Nagi",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
         if(!EnableHotkeys(hwnd)){
-            MessageBoxW(hwnd,L"无法接管音量键，已保留原来的音量模式。",L"Nagi",MB_OK|MB_ICONINFORMATION);
+            MessageBoxW(hwnd,nagi::i18n::T(L"无法接管音量键，已保留原来的音量模式。"),L"Nagi",MB_OK|MB_ICONINFORMATION);
             return;
         }
         showAudioEnabled=true;
@@ -641,7 +642,7 @@ static void ToggleZTBridge(HWND hwnd) {
         if (!ec) {
             std::ofstream file(marker,std::ios::binary);
             if (file) file<<"1";
-            else MessageBoxW(hwnd,L"无法启用哲听本地联动。",L"Nagi",MB_OK|MB_ICONWARNING);
+            else MessageBoxW(hwnd,nagi::i18n::T(L"无法启用哲听本地联动。"),L"Nagi",MB_OK|MB_ICONWARNING);
         }
     }
     media.Refresh();
@@ -659,7 +660,7 @@ static void SetPaused(HWND hwnd,bool value,unsigned minutes=0) {
             pauseDeadline=GetTickCount64()+minutes*60000ULL;
             if(!SetTimer(hwnd,pauseTimer,minutes*60000U,nullptr)) {
                 pauseDeadline=0;
-                MessageBoxW(hwnd,L"定时暂停不可用，请通过托盘手动恢复展示。",L"Nagi",MB_OK|MB_ICONWARNING);
+                MessageBoxW(hwnd,nagi::i18n::T(L"定时暂停不可用，请通过托盘手动恢复展示。"),L"Nagi",MB_OK|MB_ICONWARNING);
             }
         }
     } else ShowMusic(hwnd);
@@ -668,7 +669,7 @@ static void SetPanelShortcut(HWND hwnd,bool enabled,bool persist) {
     if(panelShortcut){UnregisterHotKey(hwnd,panelKey);panelShortcut=false;}
     if(enabled) {
         panelShortcut=RegisterHotKey(hwnd,panelKey,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,'N')!=FALSE;
-        if(!panelShortcut && persist)MessageBoxW(hwnd,L"无法注册 Ctrl+Alt+N，请使用托盘图标。",L"Nagi",MB_OK|MB_ICONINFORMATION);
+        if(!panelShortcut && persist)MessageBoxW(hwnd,nagi::i18n::T(L"无法注册 Ctrl+Alt+N，请使用托盘图标。"),L"Nagi",MB_OK|MB_ICONINFORMATION);
     }
     if(persist)SaveSetting(hwnd,L"panel_shortcut",panelShortcut);
 }
@@ -684,33 +685,33 @@ static void NotificationResult(HWND hwnd,nagi::NotificationProvider::Result resu
     if(!notificationEnabled)DismissNotification(hwnd);
     if(!interactive||notificationEnabled)return;
     const wchar_t* message=result==R::unavailable
-        ? L"通知镜像需要应用包身份，当前普通 EXE 暂不支持。"
-        : result==R::denied?L"未获得通知读取权限，可在 Windows 设置中检查通知隐私权限。"
-        : L"当前安装方式不支持通知监听。";
-    MessageBoxW(hwnd,message,L"Nagi · 通知",MB_OK|MB_ICONINFORMATION);
+        ? nagi::i18n::T(L"通知镜像需要应用包身份，当前普通 EXE 暂不支持。")
+        : result==R::denied?nagi::i18n::T(L"未获得通知读取权限，可在 Windows 设置中检查通知隐私权限。")
+        : nagi::i18n::T(L"当前安装方式不支持通知监听。");
+    MessageBoxW(hwnd,message,nagi::i18n::T(L"Nagi · 通知"),MB_OK|MB_ICONINFORMATION);
 }
 static void ShowDiagnostics(HWND hwnd) {
-    const auto yes=[](bool v){return v?L"是":L"否";};
+    const auto yes=[](bool v){return v?nagi::i18n::T(L"是"):nagi::i18n::T(L"否");};
     std::wstring report=L"Nagi v0.16.0\n\n";
-    report+=L"托盘已注册：";report+=yes(trayReady);
-    report+=L"\n媒体会话可用：";report+=yes(!music.title.empty());
-    report+=L"\n音频端点可用：";report+=yes(audio.Read(volume,muted));
-    report+=L"\n音量模式：";report+=hotkeys?L"实验性按键接管":showAudioEnabled?L"镜像":L"仅 Windows";
-    report+=L"\n音量键已接管：";report+=yes(hotkeys);
-    report+=L"\n已收到亮度事件：";report+=yes(brightnessKnown);
-    report+=L"\n哲听联动已启用：";report+=yes(ZTEnabled());
-    report+=L"\n展示已暂停：";report+=yes(paused);
-    report+=L"\n当前程序已注册开机启动：";report+=yes(nagi::background::StartupEnabled());
-    report+=L"\nCtrl+Alt+N 已注册：";report+=yes(panelShortcut);
+    report+=nagi::i18n::T(L"托盘已注册：");report+=yes(trayReady);
+    report+=nagi::i18n::T(L"\n媒体会话可用：");report+=yes(!music.title.empty());
+    report+=nagi::i18n::T(L"\n音频端点可用：");report+=yes(audio.Read(volume,muted));
+    report+=nagi::i18n::T(L"\n音量模式：");report+=hotkeys?nagi::i18n::T(L"实验性按键接管"):showAudioEnabled?nagi::i18n::T(L"镜像"):nagi::i18n::T(L"仅 Windows");
+    report+=nagi::i18n::T(L"\n音量键已接管：");report+=yes(hotkeys);
+    report+=nagi::i18n::T(L"\n已收到亮度事件：");report+=yes(brightnessKnown);
+    report+=nagi::i18n::T(L"\n哲听联动已启用：");report+=yes(ZTEnabled());
+    report+=nagi::i18n::T(L"\n展示已暂停：");report+=yes(paused);
+    report+=nagi::i18n::T(L"\n当前程序已注册开机启动：");report+=yes(nagi::background::StartupEnabled());
+    report+=nagi::i18n::T(L"\nCtrl+Alt+N 已注册：");report+=yes(panelShortcut);
     report+=L"\nDPI: "+std::to_wstring(GetDpiForWindow(hwnd));
-    report+=L"\n锁定键事件已注册：";report+=yes(rawRegistered);
-    report+=L"\nUSB 事件已注册：";report+=yes(usbNotify!=nullptr);
-    report+=L"\n蓝牙监听可用：";report+=yes(bluetooth.Active());
-    report+=L"\n应用包身份可用：";report+=yes(nagi::NotificationProvider::HasIdentity());
-    report+=L"\n通知监听已启用：";report+=yes(notifications.Active());
-    report+=L"\n会话隐私事件已注册：";report+=yes(sessionEvents);
-    report+=L"\n\n仅显示本地状态，不记录历史，不上传数据。";
-    MessageBoxW(hwnd,report.c_str(),L"Nagi · 诊断",MB_OK|MB_ICONINFORMATION);
+    report+=nagi::i18n::T(L"\n锁定键事件已注册：");report+=yes(rawRegistered);
+    report+=nagi::i18n::T(L"\nUSB 事件已注册：");report+=yes(usbNotify!=nullptr);
+    report+=nagi::i18n::T(L"\n蓝牙监听可用：");report+=yes(bluetooth.Active());
+    report+=nagi::i18n::T(L"\n应用包身份可用：");report+=yes(nagi::NotificationProvider::HasIdentity());
+    report+=nagi::i18n::T(L"\n通知监听已启用：");report+=yes(notifications.Active());
+    report+=nagi::i18n::T(L"\n会话隐私事件已注册：");report+=yes(sessionEvents);
+    report+=nagi::i18n::T(L"\n\n仅显示本地状态，不记录历史，不上传数据。");
+    MessageBoxW(hwnd,report.c_str(),nagi::i18n::T(L"Nagi · 诊断"),MB_OK|MB_ICONINFORMATION);
 }
 static void UpdateTrayPanel() {
     if (!nagi::tray::panel || !IsWindowVisible(nagi::tray::panel)) return;
@@ -731,15 +732,15 @@ static void UpdateSettings(bool force=false) {
     using nagi::settings_ui::Row;
     if(!force&&(!nagi::settings_ui::window||!IsWindowVisible(nagi::settings_ui::window)))return;
     const auto toggle=[](UINT id,const wchar_t* label,bool on,const wchar_t* detail)->Row{
-        return {id,std::wstring(label)+(on?L" · 开启":L" · 关闭"),detail};
+        return {id,std::wstring(label)+(on?nagi::i18n::T(L" · 开启"):nagi::i18n::T(L" · 关闭")),detail};
     };
     nagi::settings_ui::SetPages({
-        {toggle(startupId,L"开机启动",startupEnabled,L"登录 Windows 后运行"),toggle(shortcutId,L"全局快捷键",panelShortcut,L"Ctrl+Alt+N 打开管理面板"),{pauseId,paused?L"恢复展示":L"暂停展示",L"后台继续运行"},{pause30Id,L"暂停 30 分钟",L"到期自动恢复"}},
-        {toggle(musicSettingId,L"音乐与歌词",showMusicEnabled,L"显示当前音乐及可用歌词"),toggle(ztBridgeId,L"哲听联动",ZTEnabled(),L"需要哲听发布端支持"),{autoPlayerId,L"自动选择播放器",L"优先已联动的哲听"},{lyricsId,L"打开歌词目录",L"本地 LRC 回退"}},
-        {toggle(fullscreenId,L"全屏避让",avoidFullscreen,L"全屏应用出现时隐藏浮窗"),toggle(bottomSettingId,L"底部显示",bottomAnchor,L"关闭时使用工作区顶部"),toggle(primarySettingId,L"固定主显示器",primaryMonitor,L"关闭时使用当前浮窗或鼠标所在屏幕"),{widthId,L"音乐岛宽度 · "+std::to_wstring(islandWidth)+L" DIP",L"点击切换宽度预设"},{marginId,L"边缘间距 · "+std::to_wstring(islandMargin)+L" DIP",L"点击切换间距预设"},{fontId,L"歌词字号 · "+std::to_wstring(lyricSize)+L" DIP",L"点击切换字号预设"},toggle(motionId,L"减少动画",reduceMotion,L"额外关闭 Nagi 动画，仍遵循系统辅助功能")},
-        {toggle(audioSettingId,L"自动音量提示",showAudioEnabled,L"关闭后保留 Windows 原生行为"),toggle(powerSettingId,L"电源提示",showPowerEnabled,L"电源与低电量变化"),toggle(brightnessSettingId,L"亮度提示",showBrightnessEnabled,L"依赖系统亮度事件"),toggle(lockId,L"锁定键提示",lockHints,L"实验性按键事件"),toggle(usbId,L"USB 插拔提示",usbHints,L"仅显示连接状态"),{outputsId,L"查看音频输出设备",L"在 Windows 设置中切换设备"},toggle(bluetoothHintsId,L"蓝牙连接提示",bluetoothHints,L"仅监听配对设备的已知连接状态")},
-        {toggle(notificationId,L"通知镜像",notifications.Active(),L"需要包身份与 Windows 授权"),toggle(previewId,L"通知正文",notificationPreview&&sessionEvents,L"可能包含敏感内容，默认关闭"),{notificationDemoId,L"预览通知样式",L"仅显示示例消息"},{notificationSettingsId,L"Windows 通知设置",L"管理系统通知权限"},{excludeAppId,L"屏蔽最近通知应用",L"仅影响 Nagi，不删除系统通知",!lastNotificationAppId.empty()},{clearFilterId,L"清除应用过滤",excludedNotificationApp.empty()?L"未设置":excludedNotificationApp,!excludedNotificationApp.empty()}},
-        {{diagnosticsId,L"运行诊断",L"仅显示本地运行状态"},{displaySettingsId,L"Windows 显示设置",L"管理显示器与内屏亮度"},{bluetoothSettingsId,L"Windows 蓝牙设置",L"管理蓝牙设备"},{bluetoothListId,L"查看蓝牙连接",L"已连接的配对设备"},{internalUpId,L"内屏亮度 +10%",L"仅单一活动 WMI 屏幕"},{internalDownId,L"内屏亮度 -10%",L"仅单一活动 WMI 屏幕"},{0,L"Nagi · 凪  v0.16.0",L"安静存在，恰时响应。",false}}
+        {toggle(startupId,nagi::i18n::T(L"开机启动"),startupEnabled,nagi::i18n::T(L"登录 Windows 后运行")),toggle(shortcutId,nagi::i18n::T(L"全局快捷键"),panelShortcut,nagi::i18n::T(L"Ctrl+Alt+N 打开管理面板")),{pauseId,paused?nagi::i18n::T(L"恢复展示"):nagi::i18n::T(L"暂停展示"),nagi::i18n::T(L"后台继续运行")},{pause30Id,nagi::i18n::T(L"暂停 30 分钟"),nagi::i18n::T(L"到期自动恢复")}},
+        {toggle(musicSettingId,nagi::i18n::T(L"音乐与歌词"),showMusicEnabled,nagi::i18n::T(L"显示当前音乐及可用歌词")),toggle(ztBridgeId,nagi::i18n::T(L"哲听联动"),ZTEnabled(),nagi::i18n::T(L"需要哲听发布端支持")),{autoPlayerId,nagi::i18n::T(L"自动选择播放器"),nagi::i18n::T(L"优先已联动的哲听")},{lyricsId,nagi::i18n::T(L"打开歌词目录"),nagi::i18n::T(L"本地 LRC 回退")}},
+        {toggle(fullscreenId,nagi::i18n::T(L"全屏避让"),avoidFullscreen,nagi::i18n::T(L"全屏应用出现时隐藏浮窗")),toggle(bottomSettingId,nagi::i18n::T(L"底部显示"),bottomAnchor,nagi::i18n::T(L"关闭时使用工作区顶部")),toggle(primarySettingId,nagi::i18n::T(L"固定主显示器"),primaryMonitor,nagi::i18n::T(L"关闭时使用当前浮窗或鼠标所在屏幕")),{widthId,nagi::i18n::T(L"音乐岛宽度 · ")+std::to_wstring(islandWidth)+L" DIP",nagi::i18n::T(L"点击切换宽度预设")},{marginId,nagi::i18n::T(L"边缘间距 · ")+std::to_wstring(islandMargin)+L" DIP",nagi::i18n::T(L"点击切换间距预设")},{fontId,nagi::i18n::T(L"歌词字号 · ")+std::to_wstring(lyricSize)+L" DIP",nagi::i18n::T(L"点击切换字号预设")},toggle(motionId,nagi::i18n::T(L"减少动画"),reduceMotion,nagi::i18n::T(L"额外关闭 Nagi 动画，仍遵循系统辅助功能"))},
+        {toggle(audioSettingId,nagi::i18n::T(L"自动音量提示"),showAudioEnabled,nagi::i18n::T(L"关闭后保留 Windows 原生行为")),toggle(powerSettingId,nagi::i18n::T(L"电源提示"),showPowerEnabled,nagi::i18n::T(L"电源与低电量变化")),toggle(brightnessSettingId,nagi::i18n::T(L"亮度提示"),showBrightnessEnabled,nagi::i18n::T(L"依赖系统亮度事件")),toggle(lockId,nagi::i18n::T(L"锁定键提示"),lockHints,nagi::i18n::T(L"实验性按键事件")),toggle(usbId,nagi::i18n::T(L"USB 插拔提示"),usbHints,nagi::i18n::T(L"仅显示连接状态")),{outputsId,nagi::i18n::T(L"查看音频输出设备"),nagi::i18n::T(L"在 Windows 设置中切换设备")},toggle(bluetoothHintsId,nagi::i18n::T(L"蓝牙连接提示"),bluetoothHints,nagi::i18n::T(L"仅监听配对设备的已知连接状态"))},
+        {toggle(notificationId,nagi::i18n::T(L"通知镜像"),notifications.Active(),nagi::i18n::T(L"需要包身份与 Windows 授权")),toggle(previewId,nagi::i18n::T(L"通知正文"),notificationPreview&&sessionEvents,nagi::i18n::T(L"可能包含敏感内容，默认关闭")),{notificationDemoId,nagi::i18n::T(L"预览通知样式"),nagi::i18n::T(L"仅显示示例消息")},{notificationSettingsId,nagi::i18n::T(L"Windows 通知设置"),nagi::i18n::T(L"管理系统通知权限")},{excludeAppId,nagi::i18n::T(L"屏蔽最近通知应用"),nagi::i18n::T(L"仅影响 Nagi，不删除系统通知"),!lastNotificationAppId.empty()},{clearFilterId,nagi::i18n::T(L"清除应用过滤"),excludedNotificationApp.empty()?nagi::i18n::T(L"未设置"):excludedNotificationApp,!excludedNotificationApp.empty()}},
+        {{diagnosticsId,nagi::i18n::T(L"运行诊断"),nagi::i18n::T(L"仅显示本地运行状态")},{displaySettingsId,nagi::i18n::T(L"Windows 显示设置"),nagi::i18n::T(L"管理显示器与内屏亮度")},{bluetoothSettingsId,nagi::i18n::T(L"Windows 蓝牙设置"),nagi::i18n::T(L"管理蓝牙设备")},{bluetoothListId,nagi::i18n::T(L"查看蓝牙连接"),nagi::i18n::T(L"已连接的配对设备")},{internalUpId,nagi::i18n::T(L"内屏亮度 +10%"),nagi::i18n::T(L"仅单一活动 WMI 屏幕")},{internalDownId,nagi::i18n::T(L"内屏亮度 -10%"),nagi::i18n::T(L"仅单一活动 WMI 屏幕")},{0,nagi::i18n::T(L"Nagi · 凪  v0.16.0"),nagi::i18n::T(L"安静存在，恰时响应。"),false}}
     });
 }
 static void OpenSettings(HWND hwnd){
@@ -754,7 +755,7 @@ static void ExecuteCommand(HWND hwnd,UINT command) {
     case pause60Id: SetPaused(hwnd,true,60); break;
     case startupId:
         if(!nagi::background::SetStartup(!nagi::background::StartupEnabled()))
-            MessageBoxW(hwnd,L"无法更新开机启动设置。",L"Nagi",MB_OK|MB_ICONWARNING);
+            MessageBoxW(hwnd,nagi::i18n::T(L"无法更新开机启动设置。"),L"Nagi",MB_OK|MB_ICONWARNING);
         startupEnabled=nagi::background::StartupEnabled();break;
     case shortcutId: SetPanelShortcut(hwnd,!panelShortcut,true);break;
     case diagnosticsId: ShowDiagnostics(hwnd);break;
@@ -767,45 +768,45 @@ static void ExecuteCommand(HWND hwnd,UINT command) {
     case notificationId:
         if(notifications.Active()||notifications.Pending()) {
             notifications.Stop();lastNotificationApp.clear();lastNotificationAppId.clear();notificationEnabled=false;SaveSetting(hwnd,L"notifications",false);DismissNotification(hwnd);
-        } else if(MessageBoxW(hwnd,L"允许 Nagi 在本地展示 Windows 新通知？默认只显示应用名称，不改变系统通知。",L"Nagi",MB_YESNO|MB_ICONQUESTION)==IDYES)
+        } else if(MessageBoxW(hwnd,nagi::i18n::T(L"允许 Nagi 在本地展示 Windows 新通知？默认只显示应用名称，不改变系统通知。"),L"Nagi",MB_YESNO|MB_ICONQUESTION)==IDYES)
             NotificationResult(hwnd,notifications.Start(hwnd,true),true);
         break;
     case previewId:
-        if(!notificationPreview && !sessionEvents){MessageBoxW(hwnd,L"会话隐私事件不可用，正文预览保持关闭。",L"Nagi",MB_OK|MB_ICONINFORMATION);break;}
-        if(!notificationPreview && MessageBoxW(hwnd,L"通知可能包含私人消息或验证码。确定在桌面显示正文？",L"Nagi",MB_YESNO|MB_ICONWARNING)!=IDYES)break;
+        if(!notificationPreview && !sessionEvents){MessageBoxW(hwnd,nagi::i18n::T(L"会话隐私事件不可用，正文预览保持关闭。"),L"Nagi",MB_OK|MB_ICONINFORMATION);break;}
+        if(!notificationPreview && MessageBoxW(hwnd,nagi::i18n::T(L"通知可能包含私人消息或验证码。确定在桌面显示正文？"),L"Nagi",MB_YESNO|MB_ICONWARNING)!=IDYES)break;
         notificationPreview=!notificationPreview;SaveSetting(hwnd,L"notification_preview",notificationPreview);DismissNotification(hwnd);break;
     case excludeAppId:
         if(!lastNotificationAppId.empty()){
             const auto name=lastNotificationApp;const auto id=lastNotificationAppId;
-            const auto prompt=L"隐藏来自「"+name+L"」的后续通知？此设置仅影响 Nagi。";
-            if(MessageBoxW(hwnd,prompt.c_str(),L"Nagi · 通知过滤",MB_YESNO|MB_ICONQUESTION)==IDYES){SaveExcludedApp(hwnd,id);DismissNotification(hwnd);}
+            const auto prompt=nagi::i18n::T(L"隐藏来自「")+name+nagi::i18n::T(L"」的后续通知？此设置仅影响 Nagi。");
+            if(MessageBoxW(hwnd,prompt.c_str(),nagi::i18n::T(L"Nagi · 通知过滤"),MB_YESNO|MB_ICONQUESTION)==IDYES){SaveExcludedApp(hwnd,id);DismissNotification(hwnd);}
         }break;
     case clearFilterId: SaveExcludedApp(hwnd,L"");break;
     case notificationSettingsId: OpenSystemSettings(hwnd,L"ms-settings:notifications");break;
-    case notificationDemoId: ShowNotification(hwnd,{L"Nagi · 示例",L"通知预览",L"仅为示例，并非真实系统消息"});break;
+    case notificationDemoId: ShowNotification(hwnd,{nagi::i18n::T(L"Nagi · 示例"),nagi::i18n::T(L"通知预览"),nagi::i18n::T(L"仅为示例，并非真实系统消息")});break;
     case lockId:
         if(ConfigureLockHints(hwnd,!lockHints)){lockHints=!lockHints;SaveSetting(hwnd,L"lock_key_hints",lockHints);}
-        else MessageBoxW(hwnd,L"锁定键事件注册失败。",L"Nagi",MB_OK|MB_ICONWARNING);
+        else MessageBoxW(hwnd,nagi::i18n::T(L"锁定键事件注册失败。"),L"Nagi",MB_OK|MB_ICONWARNING);
         break;
     case usbId:
         if(ConfigureUsbHints(hwnd,!usbHints)){usbHints=!usbHints;SaveSetting(hwnd,L"usb_hints",usbHints);}
-        else MessageBoxW(hwnd,L"USB 事件注册失败。",L"Nagi",MB_OK|MB_ICONWARNING);
+        else MessageBoxW(hwnd,nagi::i18n::T(L"USB 事件注册失败。"),L"Nagi",MB_OK|MB_ICONWARNING);
         break;
     case soundSettingsId: OpenSystemSettings(hwnd,L"ms-settings:sound");break;
     case bluetoothSettingsId: OpenSystemSettings(hwnd,L"ms-settings:bluetooth");break;
     case bluetoothHintsId:
         if(bluetoothHints){bluetooth.Stop();bluetoothHints=false;}
-        else {bluetoothHints=bluetooth.Start(hwnd);if(!bluetoothHints)MessageBoxW(hwnd,L"蓝牙设备监听不可用。",L"Nagi",MB_OK|MB_ICONINFORMATION);}
+        else {bluetoothHints=bluetooth.Start(hwnd);if(!bluetoothHints)MessageBoxW(hwnd,nagi::i18n::T(L"蓝牙设备监听不可用。"),L"Nagi",MB_OK|MB_ICONINFORMATION);}
         SaveSetting(hwnd,L"bluetooth_hints",bluetoothHints);break;
     case bluetoothListId:{
         std::wstring list;
-        if(!bluetooth.Active())list=L"请先开启蓝牙连接提示。";
-        else {for(const auto& name:bluetooth.Connected())list+=name+L"\n";if(list.empty())list=L"暂未检测到已连接的配对设备。";}
-        MessageBoxW(hwnd,list.c_str(),L"Nagi · 蓝牙设备",MB_OK|MB_ICONINFORMATION);break;
+        if(!bluetooth.Active())list=nagi::i18n::T(L"请先开启蓝牙连接提示。");
+        else {for(const auto& name:bluetooth.Connected())list+=name+L"\n";if(list.empty())list=nagi::i18n::T(L"暂未检测到已连接的配对设备。");}
+        MessageBoxW(hwnd,list.c_str(),nagi::i18n::T(L"Nagi · 蓝牙设备"),MB_OK|MB_ICONINFORMATION);break;
     }
     case internalUpId: case internalDownId:
         if(brightnessControl.Start(hwnd,nullptr,command==internalUpId?1:-1,true))internalBrightnessRequest=true;
-        else MessageBoxW(hwnd,L"亮度调节正忙或不可用。",L"Nagi",MB_OK|MB_ICONINFORMATION);
+        else MessageBoxW(hwnd,nagi::i18n::T(L"亮度调节正忙或不可用。"),L"Nagi",MB_OK|MB_ICONINFORMATION);
         break;
     case displaySettingsId: OpenSystemSettings(hwnd,L"ms-settings:display");break;
     case outputsId: ShowOutputs(hwnd);break;
@@ -814,7 +815,7 @@ static void ExecuteCommand(HWND hwnd,UINT command) {
         HMONITOR monitor=primaryMonitor?MonitorFromPoint(POINT{0,0},MONITOR_DEFAULTTOPRIMARY):MonitorFromPoint(p,MONITOR_DEFAULTTONEAREST);
         if(brightnessControl.Start(hwnd,monitor,command==brightnessUpId?1:-1))internalBrightnessRequest=false;
         else
-            MessageBoxW(hwnd,L"亮度调节正忙或不可用。",L"Nagi",MB_OK|MB_ICONINFORMATION);
+            MessageBoxW(hwnd,nagi::i18n::T(L"亮度调节正忙或不可用。"),L"Nagi",MB_OK|MB_ICONINFORMATION);
         break;
     }
     case fullscreenId: avoidFullscreen=!avoidFullscreen; SaveSetting(hwnd,L"avoid_fullscreen",avoidFullscreen); if (HasOverlay()) Reveal(hwnd); else ShowMusic(hwnd); break;
@@ -837,102 +838,102 @@ static void ExecuteCommand(HWND hwnd,UINT command) {
     UpdateTrayPanel();UpdateSettings();
 }
 static std::wstring PlayerLabel(const std::wstring& app) {
-    if(app==L"com.zheting.music")return L"哲听";
-    if(app==L"com.zheting.music.dev")return L"哲听（开发版）";
+    if(app==L"com.zheting.music")return nagi::i18n::T(L"哲听");
+    if(app==L"com.zheting.music.dev")return nagi::i18n::T(L"哲听（开发版）");
     return app;
 }
 static void Menu(HWND hwnd) {
     nagi::tray::Hide();
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    AppendMenuW(menu,MF_STRING,openPanelId,L"打开管理面板");
+    AppendMenuW(menu,MF_STRING,openPanelId,nagi::i18n::T(L"打开管理面板"));
     SetMenuDefaultItem(menu,openPanelId,FALSE);
-    AppendMenuW(menu,MF_STRING,settingsId,L"打开设置");
-    AppendMenuW(menu, MF_STRING | (paused?MF_CHECKED:MF_UNCHECKED),pauseId,paused?L"恢复展示":L"暂停展示");
+    AppendMenuW(menu,MF_STRING,settingsId,nagi::i18n::T(L"打开设置"));
+    AppendMenuW(menu, MF_STRING | (paused?MF_CHECKED:MF_UNCHECKED),pauseId,paused?nagi::i18n::T(L"恢复展示"):nagi::i18n::T(L"暂停展示"));
     HMENU pauses=CreatePopupMenu();
     if(pauses){
-        AppendMenuW(pauses,MF_STRING,pause15Id,L"15 分钟");
-        AppendMenuW(pauses,MF_STRING,pause30Id,L"30 分钟");
-        AppendMenuW(pauses,MF_STRING,pause60Id,L"1 小时");
-        if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(pauses),L"定时暂停"))DestroyMenu(pauses);
+        AppendMenuW(pauses,MF_STRING,pause15Id,nagi::i18n::T(L"15 分钟"));
+        AppendMenuW(pauses,MF_STRING,pause30Id,nagi::i18n::T(L"30 分钟"));
+        AppendMenuW(pauses,MF_STRING,pause60Id,nagi::i18n::T(L"1 小时"));
+        if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(pauses),nagi::i18n::T(L"定时暂停")))DestroyMenu(pauses);
     }
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
     HMENU notificationMenu=CreatePopupMenu();
     if(notificationMenu){
-        AppendMenuW(notificationMenu,MF_STRING|(notifications.Active()||notifications.Pending()?MF_CHECKED:MF_UNCHECKED),notificationId,L"通知镜像（需应用包身份）");
-        AppendMenuW(notificationMenu,MF_STRING|(notificationPreview&&sessionEvents?MF_CHECKED:MF_UNCHECKED),previewId,L"显示通知正文（涉及隐私）");
-        AppendMenuW(notificationMenu,MF_STRING,notificationDemoId,L"预览通知样式");
-        AppendMenuW(notificationMenu,MF_STRING|(!lastNotificationAppId.empty()?MF_ENABLED:MF_GRAYED),excludeAppId,L"屏蔽最近通知应用");
-        AppendMenuW(notificationMenu,MF_STRING|(!excludedNotificationApp.empty()?MF_ENABLED:MF_GRAYED),clearFilterId,L"清除应用过滤");
-        AppendMenuW(notificationMenu,MF_STRING,notificationSettingsId,L"Windows 通知设置");
-        if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(notificationMenu),L"通知"))DestroyMenu(notificationMenu);
+        AppendMenuW(notificationMenu,MF_STRING|(notifications.Active()||notifications.Pending()?MF_CHECKED:MF_UNCHECKED),notificationId,nagi::i18n::T(L"通知镜像（需应用包身份）"));
+        AppendMenuW(notificationMenu,MF_STRING|(notificationPreview&&sessionEvents?MF_CHECKED:MF_UNCHECKED),previewId,nagi::i18n::T(L"显示通知正文（涉及隐私）"));
+        AppendMenuW(notificationMenu,MF_STRING,notificationDemoId,nagi::i18n::T(L"预览通知样式"));
+        AppendMenuW(notificationMenu,MF_STRING|(!lastNotificationAppId.empty()?MF_ENABLED:MF_GRAYED),excludeAppId,nagi::i18n::T(L"屏蔽最近通知应用"));
+        AppendMenuW(notificationMenu,MF_STRING|(!excludedNotificationApp.empty()?MF_ENABLED:MF_GRAYED),clearFilterId,nagi::i18n::T(L"清除应用过滤"));
+        AppendMenuW(notificationMenu,MF_STRING,notificationSettingsId,nagi::i18n::T(L"Windows 通知设置"));
+        if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(notificationMenu),nagi::i18n::T(L"通知")))DestroyMenu(notificationMenu);
     }
     HMENU devices=CreatePopupMenu();
     if(devices){
-        AppendMenuW(devices,MF_STRING,showId,L"查看音量");
-        AppendMenuW(devices,MF_STRING,muteId,L"切换静音");
-        AppendMenuW(devices,MF_STRING,powerId,L"查看电源状态");
+        AppendMenuW(devices,MF_STRING,showId,nagi::i18n::T(L"查看音量"));
+        AppendMenuW(devices,MF_STRING,muteId,nagi::i18n::T(L"切换静音"));
+        AppendMenuW(devices,MF_STRING,powerId,nagi::i18n::T(L"查看电源状态"));
         AppendMenuW(devices,MF_SEPARATOR,0,nullptr);
-        AppendMenuW(devices,MF_STRING,outputsId,L"查看音频输出设备");
-        AppendMenuW(devices,MF_STRING,soundSettingsId,L"Windows 声音设置");
-        AppendMenuW(devices,MF_STRING,bluetoothSettingsId,L"Windows 蓝牙设置");
-        AppendMenuW(devices,MF_STRING|(bluetoothHints?MF_CHECKED:MF_UNCHECKED),bluetoothHintsId,L"蓝牙连接提示");
-        AppendMenuW(devices,MF_STRING,bluetoothListId,L"查看已连接蓝牙设备");
+        AppendMenuW(devices,MF_STRING,outputsId,nagi::i18n::T(L"查看音频输出设备"));
+        AppendMenuW(devices,MF_STRING,soundSettingsId,nagi::i18n::T(L"Windows 声音设置"));
+        AppendMenuW(devices,MF_STRING,bluetoothSettingsId,nagi::i18n::T(L"Windows 蓝牙设置"));
+        AppendMenuW(devices,MF_STRING|(bluetoothHints?MF_CHECKED:MF_UNCHECKED),bluetoothHintsId,nagi::i18n::T(L"蓝牙连接提示"));
+        AppendMenuW(devices,MF_STRING,bluetoothListId,nagi::i18n::T(L"查看已连接蓝牙设备"));
         AppendMenuW(devices,MF_SEPARATOR,0,nullptr);
-        AppendMenuW(devices,MF_STRING|(brightnessControl.Busy()?MF_GRAYED:MF_ENABLED),brightnessUpId,L"显示器亮度 +10%（DDC/CI）");
-        AppendMenuW(devices,MF_STRING|(brightnessControl.Busy()?MF_GRAYED:MF_ENABLED),brightnessDownId,L"显示器亮度 -10%（DDC/CI）");
-        AppendMenuW(devices,MF_STRING|(brightnessControl.Busy()?MF_GRAYED:MF_ENABLED),internalUpId,L"内置屏幕亮度 +10%（WMI）");
-        AppendMenuW(devices,MF_STRING|(brightnessControl.Busy()?MF_GRAYED:MF_ENABLED),internalDownId,L"内置屏幕亮度 -10%（WMI）");
-        AppendMenuW(devices,MF_STRING,displaySettingsId,L"Windows 显示设置");
-        if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(devices),L"设备与显示"))DestroyMenu(devices);
+        AppendMenuW(devices,MF_STRING|(brightnessControl.Busy()?MF_GRAYED:MF_ENABLED),brightnessUpId,nagi::i18n::T(L"显示器亮度 +10%（DDC/CI）"));
+        AppendMenuW(devices,MF_STRING|(brightnessControl.Busy()?MF_GRAYED:MF_ENABLED),brightnessDownId,nagi::i18n::T(L"显示器亮度 -10%（DDC/CI）"));
+        AppendMenuW(devices,MF_STRING|(brightnessControl.Busy()?MF_GRAYED:MF_ENABLED),internalUpId,nagi::i18n::T(L"内置屏幕亮度 +10%（WMI）"));
+        AppendMenuW(devices,MF_STRING|(brightnessControl.Busy()?MF_GRAYED:MF_ENABLED),internalDownId,nagi::i18n::T(L"内置屏幕亮度 -10%（WMI）"));
+        AppendMenuW(devices,MF_STRING,displaySettingsId,nagi::i18n::T(L"Windows 显示设置"));
+        if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(devices),nagi::i18n::T(L"设备与显示")))DestroyMenu(devices);
     }
 
     HMENU audioModes=CreatePopupMenu();
     if(audioModes) {
-        AppendMenuW(audioModes,MF_STRING,systemAudioId,L"仅 Windows");
-        AppendMenuW(audioModes,MF_STRING,mirrorAudioId,L"镜像系统音量");
-        AppendMenuW(audioModes,MF_STRING,replaceId,L"实验性音量键接管（仅本次运行）");
+        AppendMenuW(audioModes,MF_STRING,systemAudioId,nagi::i18n::T(L"仅 Windows"));
+        AppendMenuW(audioModes,MF_STRING,mirrorAudioId,nagi::i18n::T(L"镜像系统音量"));
+        AppendMenuW(audioModes,MF_STRING,replaceId,nagi::i18n::T(L"实验性音量键接管（仅本次运行）"));
         CheckMenuItem(audioModes,systemAudioId,MF_BYCOMMAND|(!showAudioEnabled&&!hotkeys?MF_CHECKED:MF_UNCHECKED));
         CheckMenuItem(audioModes,mirrorAudioId,MF_BYCOMMAND|(showAudioEnabled&&!hotkeys?MF_CHECKED:MF_UNCHECKED));
         CheckMenuItem(audioModes,replaceId,MF_BYCOMMAND|(hotkeys?MF_CHECKED:MF_UNCHECKED));
-        if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(audioModes),L"音量浮窗模式"))DestroyMenu(audioModes);
+        if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(audioModes),nagi::i18n::T(L"音量浮窗模式")))DestroyMenu(audioModes);
     }
     HMENU settings=CreatePopupMenu();
     if (settings) {
         auto option=[&](UINT id,const wchar_t* label,bool enabled){AppendMenuW(settings,MF_STRING | (enabled?MF_CHECKED:MF_UNCHECKED),id,label);};
-        option(fullscreenId,L"全屏应用自动避让",avoidFullscreen);
-        option(musicSettingId,L"音乐与歌词",showMusicEnabled);
-        option(audioSettingId,L"自动音量提示",showAudioEnabled);
-        option(powerSettingId,L"自动电源提示",showPowerEnabled);
-        option(brightnessSettingId,L"自动亮度提示",showBrightnessEnabled);
-        option(lockId,L"锁定键按下提示（实验性）",lockHints);
-        option(usbId,L"USB 插拔提示",usbHints);
+        option(fullscreenId,nagi::i18n::T(L"全屏应用自动避让"),avoidFullscreen);
+        option(musicSettingId,nagi::i18n::T(L"音乐与歌词"),showMusicEnabled);
+        option(audioSettingId,nagi::i18n::T(L"自动音量提示"),showAudioEnabled);
+        option(powerSettingId,nagi::i18n::T(L"自动电源提示"),showPowerEnabled);
+        option(brightnessSettingId,nagi::i18n::T(L"自动亮度提示"),showBrightnessEnabled);
+        option(lockId,nagi::i18n::T(L"锁定键按下提示（实验性）"),lockHints);
+        option(usbId,nagi::i18n::T(L"USB 插拔提示"),usbHints);
         AppendMenuW(settings,MF_SEPARATOR,0,nullptr);
-        option(bottomSettingId,L"显示于工作区底部",bottomAnchor);
-        option(primarySettingId,L"固定在主显示器",primaryMonitor);
-        if (!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(settings),L"显示与活动设置")) DestroyMenu(settings);
+        option(bottomSettingId,nagi::i18n::T(L"显示于工作区底部"),bottomAnchor);
+        option(primarySettingId,nagi::i18n::T(L"固定在主显示器"),primaryMonitor);
+        if (!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(settings),nagi::i18n::T(L"显示与活动设置"))) DestroyMenu(settings);
     }
     HMENU players=CreatePopupMenu();
     const auto playerList=music.players;
     if (players) {
-        AppendMenuW(players,MF_STRING|(ZTEnabled()?MF_CHECKED:MF_UNCHECKED),ztBridgeId,L"哲听歌词与待播队列");
-        AppendMenuW(players,MF_STRING,lyricsId,L"打开本地歌词目录");
+        AppendMenuW(players,MF_STRING|(ZTEnabled()?MF_CHECKED:MF_UNCHECKED),ztBridgeId,nagi::i18n::T(L"哲听歌词与待播队列"));
+        AppendMenuW(players,MF_STRING,lyricsId,nagi::i18n::T(L"打开本地歌词目录"));
         AppendMenuW(players,MF_SEPARATOR,0,nullptr);
-        AppendMenuW(players,MF_STRING | (music.selectedApp.empty()?MF_CHECKED:MF_UNCHECKED),autoPlayerId,L"自动选择（优先已联动的哲听）");
+        AppendMenuW(players,MF_STRING | (music.selectedApp.empty()?MF_CHECKED:MF_UNCHECKED),autoPlayerId,nagi::i18n::T(L"自动选择（优先已联动的哲听）"));
         for (size_t i=0;i<playerList.size() && i<32;++i)
             AppendMenuW(players,MF_STRING | (music.selectedApp==playerList[i]?MF_CHECKED:MF_UNCHECKED),playerBaseId+i,PlayerLabel(playerList[i]).c_str());
-        if (!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(players),L"音乐播放器")) DestroyMenu(players);
+        if (!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(players),nagi::i18n::T(L"音乐播放器"))) DestroyMenu(players);
     }
     HMENU backgroundMenu=CreatePopupMenu();
     if(backgroundMenu){
         startupEnabled=nagi::background::StartupEnabled();
-        AppendMenuW(backgroundMenu,MF_STRING|(startupEnabled?MF_CHECKED:MF_UNCHECKED),startupId,L"开机启动");
-        AppendMenuW(backgroundMenu,MF_STRING|(panelShortcut?MF_CHECKED:MF_UNCHECKED),shortcutId,L"管理面板快捷键（Ctrl+Alt+N）");
-        AppendMenuW(backgroundMenu,MF_STRING,diagnosticsId,L"运行诊断");
-        if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(backgroundMenu),L"后台与诊断"))DestroyMenu(backgroundMenu);
+        AppendMenuW(backgroundMenu,MF_STRING|(startupEnabled?MF_CHECKED:MF_UNCHECKED),startupId,nagi::i18n::T(L"开机启动"));
+        AppendMenuW(backgroundMenu,MF_STRING|(panelShortcut?MF_CHECKED:MF_UNCHECKED),shortcutId,nagi::i18n::T(L"管理面板快捷键（Ctrl+Alt+N）"));
+        AppendMenuW(backgroundMenu,MF_STRING,diagnosticsId,nagi::i18n::T(L"运行诊断"));
+        if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(backgroundMenu),nagi::i18n::T(L"后台与诊断")))DestroyMenu(backgroundMenu);
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, exitId, L"退出 Nagi");
+    AppendMenuW(menu, MF_STRING, exitId, nagi::i18n::T(L"退出 Nagi"));
     POINT p{}; GetCursorPos(&p);
     NOTIFYICONIDENTIFIER ni{sizeof(ni)};ni.hWnd=hwnd;ni.uID=1;
     RECT trayRect{};
@@ -1034,7 +1035,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         if(w) {
             brightness=static_cast<DWORD>(l);brightnessKnown=true;
             if(!paused&&!sessionLocked){SetOverlay(Overlay::brightness);PresentOverlay(hwnd,2200);}
-        } else if(!paused)MessageBoxW(hwnd,internalBrightnessRequest?L"未找到唯一可调的内置屏幕，或 WMI 控制不可用。请使用 Windows 显示设置。":L"此显示器不支持可用的 DDC/CI 亮度控制，请使用 Windows 显示设置。",L"Nagi",MB_OK|MB_ICONINFORMATION);
+        } else if(!paused)MessageBoxW(hwnd,internalBrightnessRequest?nagi::i18n::T(L"未找到唯一可调的内置屏幕，或 WMI 控制不可用。请使用 Windows 显示设置。"):nagi::i18n::T(L"此显示器不支持可用的 DDC/CI 亮度控制，请使用 Windows 显示设置。"),L"Nagi",MB_OK|MB_ICONINFORMATION);
         return 0;
     case WM_INPUT:
         OnRawInput(hwnd,reinterpret_cast<HRAWINPUT>(l));
@@ -1044,7 +1045,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
             const auto* h=reinterpret_cast<const DEV_BROADCAST_HDR*>(l);
             if(h->dbch_devicetype==DBT_DEVTYP_DEVICEINTERFACE && h->dbch_size>=sizeof(DEV_BROADCAST_DEVICEINTERFACE_W)){
                 const auto* d=reinterpret_cast<const DEV_BROADCAST_DEVICEINTERFACE_W*>(h);
-                if(IsEqualGUID(d->dbcc_classguid,usbInterface))ShowActivity(hwnd,w==DBT_DEVICEARRIVAL?L"USB 设备已连接":L"USB 设备已断开");
+                if(IsEqualGUID(d->dbcc_classguid,usbInterface))ShowActivity(hwnd,w==DBT_DEVICEARRIVAL?nagi::i18n::T(L"USB 设备已连接"):nagi::i18n::T(L"USB 设备已断开"));
             }
         }
         return TRUE;
