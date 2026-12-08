@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include "i18n.h"
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Devices.Enumeration.h>
@@ -24,7 +25,7 @@ class BluetoothProvider {
         void Changed(Device& d,std::optional<bool> value){
             if(!value)return;
             if(ready && d.connected && *d.connected!=*value) {
-                pending=(d.name.empty()?std::wstring(L"蓝牙设备"):d.name)+(*value?L" · 已连接":L" · 已断开");
+                pending=(d.name.empty()?std::wstring(nagi::i18n::T(L"蓝牙设备")):d.name)+(*value?nagi::i18n::T(L" · 已连接"):nagi::i18n::T(L" · 已断开"));
                 PostMessageW(hwnd,bluetooth_changed,0,0);
             }
             d.connected=value;
@@ -100,7 +101,7 @@ public:
     std::vector<std::wstring> Connected()const {
         std::vector<std::wstring> result;if(!shared_)return result;
         std::lock_guard lock(shared_->mutex);
-        for(const auto& [id,d]:shared_->devices)if(d.connected.value_or(false)&&!d.name.empty()&&result.size()<32)result.push_back(d.name+(d.battery?L" · 电量 "+std::to_wstring(*d.battery)+L"%":L" · 电量未知"));
+        for(const auto& [id,d]:shared_->devices)if(d.connected.value_or(false)&&!d.name.empty()&&result.size()<32)result.push_back(d.name+(d.battery?nagi::i18n::T(L" · 电量 ")+std::to_wstring(*d.battery)+L"%":nagi::i18n::T(L" · 电量未知")));
         return result;
     }
     void Stop(){
