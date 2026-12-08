@@ -59,13 +59,15 @@ static bool muted = false, hasAudio = false, trayReady = false, hotkeys = false;
 static UINT taskbarCreated;
 static HICON trayIcon=nullptr;
 static bool trayV4=false;
+static HWINEVENTHOOK takeoverHook=nullptr;
+constexpr UINT takeoverCheck=WM_APP+24;
 static bool paused=false, panelShortcut=false;
 static std::wstring selectedPlayer;
 static bool startupEnabled=false;
 static ULONGLONG pauseDeadline=0;
 constexpr UINT trayMessage = WM_APP + 3;
 constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3, pauseTimer = 4;
-constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, lockId=23, usbId=24, soundSettingsId=25, brightnessUpId=26, brightnessDownId=27, displaySettingsId=28, bluetoothSettingsId=29, outputsId=31, notificationId=32, previewId=33, notificationSettingsId=34, notificationDemoId=35, playerBaseId = 200;
+constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, lockId=23, usbId=24, soundSettingsId=25, brightnessUpId=26, brightnessDownId=27, displaySettingsId=28, bluetoothSettingsId=29, outputsId=31, notificationId=32, previewId=33, notificationSettingsId=34, notificationDemoId=35, systemAudioId=36, mirrorAudioId=37, playerBaseId = 200;
 constexpr int upKey = 101, downKey = 102, muteKey = 103, panelKey=104;
 
 static std::filesystem::path SettingsPath() {
@@ -318,11 +320,11 @@ static void Paint(HWND hwnd) {
     }
     EndPaint(hwnd,&ps);
 }
-static bool IsFullscreen(HWND hwnd) {
+static bool IsFullscreen(HWND hwnd,bool anyMonitor=false) {
     if (!avoidFullscreen) return false;
     const HWND front=GetForegroundWindow();
     if (!front || front==hwnd || front==GetShellWindow() || front==GetDesktopWindow() || IsIconic(front)) return false;
-    if (MonitorFromWindow(front,MONITOR_DEFAULTTONEAREST)!=MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST)) return false;
+    if (!anyMonitor && MonitorFromWindow(front,MONITOR_DEFAULTTONEAREST)!=MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST)) return false;
     wchar_t cls[64]{};
     GetClassNameW(front,cls,64);
     if (wcscmp(cls,L"Shell_TrayWnd")==0 || wcscmp(cls,L"Shell_SecondaryTrayWnd")==0 || wcscmp(cls,L"Progman")==0 || wcscmp(cls,L"WorkerW")==0) return false;
@@ -335,8 +337,9 @@ static bool IsFullscreen(HWND hwnd) {
     if (IsZoomed(front) && (GetWindowLongPtrW(front,GWL_STYLE)&WS_CAPTION)==WS_CAPTION) return false;
     return bounds.left<=screen.left+2 && bounds.top<=screen.top+2 && bounds.right>=screen.right-2 && bounds.bottom>=screen.bottom-2;
 }
+static void DisableHotkeys(HWND hwnd);
 static void Reveal(HWND hwnd) {
-    if (paused && trayReady) { ShowWindow(hwnd,SW_HIDE); return; }
+    if ((paused || sessionLocked) && trayReady) { if(sessionLocked)DisableHotkeys(hwnd);ShowWindow(hwnd,SW_HIDE);return; }
     if (trayReady) {
         SetTimer(hwnd,desktopTimer,500,nullptr);
         if (IsFullscreen(hwnd)) { suppressed=true; ShowWindow(hwnd,SW_HIDE); return; }
@@ -346,7 +349,7 @@ static void Reveal(HWND hwnd) {
 }
 static void ShowMusic(HWND hwnd) {
     KillTimer(hwnd,progressTimer);
-    if (paused && trayReady) return;
+    if ((paused || sessionLocked) && trayReady) return;
     if (volumeOverlay || powerOverlay || brightnessOverlay || activityOverlay) return;
     if (!showMusicEnabled || music.title.empty()) {
         expanded=false;
@@ -360,17 +363,17 @@ static void ShowMusic(HWND hwnd) {
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 static void ShowFlyout(HWND hwnd) {
-    if(paused && trayReady)return;
+    if((paused || sessionLocked) && trayReady)return;
     volumeOverlay=true; powerOverlay=false; brightnessOverlay=false; activityOverlay=false;ClearNotification();
     KillTimer(hwnd,progressTimer);
     hasAudio = audio.Read(volume, muted);
     Position(hwnd);
     Reveal(hwnd);
     InvalidateRect(hwnd, nullptr, FALSE);
-    if (trayReady) SetTimer(hwnd, hideTimer, 2200, nullptr);
+    if (trayReady && !SetTimer(hwnd,hideTimer,2200,nullptr)) { volumeOverlay=false;ShowMusic(hwnd); }
 }
 static void ShowPower(HWND hwnd) {
-    if(paused && trayReady)return;
+    if((paused || sessionLocked) && trayReady)return;
     if (!GetSystemPowerStatus(&powerStatus)) return;
     powerKnown=true; powerOverlay=true; volumeOverlay=false; brightnessOverlay=false; activityOverlay=false;ClearNotification();
     KillTimer(hwnd,progressTimer);
@@ -396,14 +399,14 @@ static void ObserveBrightness(HWND hwnd, LPARAM param) {
     if (value>100) return;
     const bool changed=brightnessKnown && value!=brightness;
     brightness=value; brightnessKnown=true;
-    if (!changed || paused || !showBrightnessEnabled || volumeOverlay || powerOverlay) return;
+    if (!changed || paused || sessionLocked || !showBrightnessEnabled || volumeOverlay || powerOverlay) return;
     brightnessOverlay=true;activityOverlay=false;ClearNotification();
     KillTimer(hwnd,progressTimer);
     Position(hwnd); Reveal(hwnd); InvalidateRect(hwnd,nullptr,FALSE);
     if (trayReady) SetTimer(hwnd,hideTimer,2200,nullptr);
 }
 static void ShowActivity(HWND hwnd,const std::wstring& text) {
-    if(paused || !trayReady || volumeOverlay || powerOverlay || brightnessOverlay)return;
+    if(paused || sessionLocked || !trayReady || volumeOverlay || powerOverlay || brightnessOverlay)return;
     if(notificationOverlay)return;
     activityText=text;activityOverlay=true;
     KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);
@@ -505,19 +508,46 @@ static void Tray(HWND hwnd, bool add) {
 }
 static void DisableHotkeys(HWND hwnd) {
     UnregisterHotKey(hwnd, upKey); UnregisterHotKey(hwnd, downKey); UnregisterHotKey(hwnd, muteKey);
+    if(takeoverHook){UnhookWinEvent(takeoverHook);takeoverHook=nullptr;}
     hotkeys = false;
 }
-static void ToggleHotkeys(HWND hwnd) {
-    if (hotkeys) { DisableHotkeys(hwnd); return; }
-    if (!audio.Read(volume, muted)) return;
-    if (RegisterHotKey(hwnd, upKey, 0, VK_VOLUME_UP) &&
-        RegisterHotKey(hwnd, downKey, 0, VK_VOLUME_DOWN) &&
-        RegisterHotKey(hwnd, muteKey, 0, VK_VOLUME_MUTE)) hotkeys = true;
-    else {
-        DisableHotkeys(hwnd);
-        MessageBoxW(nullptr, L"Volume keys are unavailable. Windows controls remain enabled.",
-            L"Nagi", MB_OK | MB_ICONINFORMATION);
+static HWND takeoverHost=nullptr;
+static void CALLBACK ForegroundChanged(HWINEVENTHOOK,DWORD,HWND,LONG,LONG,DWORD,DWORD) {
+    if(takeoverHost)PostMessageW(takeoverHost,takeoverCheck,0,0);
+}
+static bool CanTakeOver(HWND hwnd) {
+    return trayReady && sessionEvents && !sessionLocked && !paused && !IsFullscreen(hwnd,true)
+        && audio.Read(volume,muted);
+}
+static bool EnableHotkeys(HWND hwnd) {
+    if(hotkeys)return true;
+    if(!CanTakeOver(hwnd))return false;
+    takeoverHost=hwnd;
+    takeoverHook=SetWinEventHook(EVENT_SYSTEM_FOREGROUND,EVENT_SYSTEM_FOREGROUND,nullptr,
+        ForegroundChanged,0,0,WINEVENT_OUTOFCONTEXT);
+    if(takeoverHook && RegisterHotKey(hwnd,upKey,0,VK_VOLUME_UP)
+        && RegisterHotKey(hwnd,downKey,0,VK_VOLUME_DOWN)
+        && RegisterHotKey(hwnd,muteKey,0,VK_VOLUME_MUTE)) {
+        hotkeys=true;return true;
     }
+    DisableHotkeys(hwnd);return false;
+}
+static void SetAudioMode(HWND hwnd,int mode) {
+    // 0: Windows only; 1: mirror; 2: experimental session-only volume key takeover.
+    if(mode==2) {
+        if(hotkeys)return;
+        if(MessageBoxW(hwnd,L"Temporarily register the three hardware volume keys? This does not guarantee that Windows hides its own flyout. Pausing, locking, fullscreen avoidance or audio failure releases the keys.",L"Nagi",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        if(!EnableHotkeys(hwnd)){
+            MessageBoxW(hwnd,L"Volume key registration unavailable. The previous audio mode remains active.",L"Nagi",MB_OK|MB_ICONINFORMATION);
+            return;
+        }
+        showAudioEnabled=true;
+        // Store mirror only; never re-arm key takeover automatically on restart.
+    }else{
+        DisableHotkeys(hwnd);showAudioEnabled=mode==1;
+    }
+    SaveSetting(hwnd,L"audio",showAudioEnabled);
+    if(!showAudioEnabled && volumeOverlay){volumeOverlay=false;KillTimer(hwnd,hideTimer);ShowMusic(hwnd);}
 }
 static std::filesystem::path ZTMarker() {
     auto dir=nagi::LocalLyrics::Directory();
@@ -593,10 +623,12 @@ static void NotificationResult(HWND hwnd,nagi::NotificationProvider::Result resu
 }
 static void ShowDiagnostics(HWND hwnd) {
     const auto yes=[](bool v){return v?L"Yes":L"No";};
-    std::wstring report=L"Nagi v0.11.0\n\n";
+    std::wstring report=L"Nagi v0.12.0\n\n";
     report+=L"Tray registered: ";report+=yes(trayReady);
     report+=L"\nMedia session: ";report+=yes(!music.title.empty());
     report+=L"\nAudio endpoint: ";report+=yes(audio.Read(volume,muted));
+    report+=L"\nVolume mode: ";report+=hotkeys?L"Experimental keys":showAudioEnabled?L"Mirror":L"Windows only";
+    report+=L"\nHardware keys registered: ";report+=yes(hotkeys);
     report+=L"\nBrightness event received: ";report+=yes(brightnessKnown);
     report+=L"\nZTMusic bridge enabled: ";report+=yes(ZTEnabled());
     report+=L"\nDisplay paused: ";report+=yes(paused);
@@ -672,14 +704,16 @@ static void ExecuteCommand(HWND hwnd,UINT command) {
     }
     case fullscreenId: avoidFullscreen=!avoidFullscreen; SaveSetting(hwnd,L"avoid_fullscreen",avoidFullscreen); if (volumeOverlay || powerOverlay || brightnessOverlay || activityOverlay) Reveal(hwnd); else ShowMusic(hwnd); break;
     case musicSettingId: showMusicEnabled=!showMusicEnabled; SaveSetting(hwnd,L"music",showMusicEnabled); ShowMusic(hwnd); break;
-    case audioSettingId: showAudioEnabled=!showAudioEnabled; SaveSetting(hwnd,L"audio",showAudioEnabled); if (!showAudioEnabled && volumeOverlay) {volumeOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd);} break;
+    case audioSettingId: SetAudioMode(hwnd,showAudioEnabled?0:1);break;
+    case systemAudioId: SetAudioMode(hwnd,0);break;
+    case mirrorAudioId: SetAudioMode(hwnd,1);break;
     case powerSettingId: showPowerEnabled=!showPowerEnabled; SaveSetting(hwnd,L"power",showPowerEnabled); if (!showPowerEnabled && powerOverlay) {powerOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd);} break;
     case brightnessSettingId: showBrightnessEnabled=!showBrightnessEnabled; SaveSetting(hwnd,L"brightness",showBrightnessEnabled); if (!showBrightnessEnabled && brightnessOverlay) {brightnessOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd);} break;
     case bottomSettingId: bottomAnchor=!bottomAnchor; SaveSetting(hwnd,L"bottom_anchor",bottomAnchor); Position(hwnd); break;
     case primarySettingId: primaryMonitor=!primaryMonitor; SaveSetting(hwnd,L"primary_monitor",primaryMonitor); Position(hwnd); break;
     case showId: ShowFlyout(hwnd); break;
     case muteId: audio.ToggleMute(); ShowFlyout(hwnd); break;
-    case replaceId: if(!paused)ToggleHotkeys(hwnd); break;
+    case replaceId: SetAudioMode(hwnd,2);break;
     case powerId: ShowPower(hwnd); break;
     case lyricsId: OpenLyricsFolder(hwnd); break;
     case ztBridgeId: ToggleZTBridge(hwnd); break;
@@ -728,7 +762,16 @@ static void Menu(HWND hwnd) {
     AppendMenuW(menu, MF_STRING, powerId, L"Show power status");
     AppendMenuW(menu, MF_STRING, lyricsId, L"Open local lyrics folder");
     AppendMenuW(menu, MF_STRING | (ZTEnabled()?MF_CHECKED:MF_UNCHECKED), ztBridgeId, L"ZTMusic lyrics and queue");
-    AppendMenuW(menu, MF_STRING | (hotkeys ? MF_CHECKED : MF_UNCHECKED), replaceId, L"Experimental volume key takeover");
+    HMENU audioModes=CreatePopupMenu();
+    if(audioModes) {
+        AppendMenuW(audioModes,MF_STRING,systemAudioId,L"Windows only");
+        AppendMenuW(audioModes,MF_STRING,mirrorAudioId,L"Mirror Windows volume");
+        AppendMenuW(audioModes,MF_STRING,replaceId,L"Experimental volume key takeover (session only)");
+        CheckMenuItem(audioModes,systemAudioId,MF_BYCOMMAND|(!showAudioEnabled&&!hotkeys?MF_CHECKED:MF_UNCHECKED));
+        CheckMenuItem(audioModes,mirrorAudioId,MF_BYCOMMAND|(showAudioEnabled&&!hotkeys?MF_CHECKED:MF_UNCHECKED));
+        CheckMenuItem(audioModes,replaceId,MF_BYCOMMAND|(hotkeys?MF_CHECKED:MF_UNCHECKED));
+        if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(audioModes),L"Volume flyout mode"))DestroyMenu(audioModes);
+    }
     HMENU settings=CreatePopupMenu();
     if (settings) {
         auto option=[&](UINT id,const wchar_t* label,bool enabled){AppendMenuW(settings,MF_STRING | (enabled?MF_CHECKED:MF_UNCHECKED),id,label);};
@@ -775,7 +818,7 @@ static void SetFromPointer(HWND hwnd, int x) {
 static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
     if (taskbarCreated && message == taskbarCreated) {
         Tray(hwnd,true);
-        if (!trayReady) { SetPaused(hwnd,false); ShowFlyout(hwnd); }
+        if (!trayReady) { DisableHotkeys(hwnd); SetPaused(hwnd,false); ShowFlyout(hwnd); }
         return 0;
     }
     switch (message) {
@@ -785,18 +828,24 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         if (music.title.empty()) expanded=false;
         ShowMusic(hwnd);
         return 0;
-    case nagi::audio_changed: if (showAudioEnabled || volumeOverlay) ShowFlyout(hwnd); return 0;
+    case nagi::audio_changed:
+        if(hotkeys&&!CanTakeOver(hwnd)){DisableHotkeys(hwnd);UpdateTrayPanel();}
+        if (showAudioEnabled || volumeOverlay) ShowFlyout(hwnd); return 0;
     case nagi::audio_device_changed:
         audio.Rebind();audioName=audio.DefaultName();
-        if (!audio.Read(volume, muted)) DisableHotkeys(hwnd);
+        if(hotkeys) {DisableHotkeys(hwnd);UpdateTrayPanel();}
         if (showAudioEnabled || volumeOverlay) ShowFlyout(hwnd); return 0;
+    case takeoverCheck:
+        if(hotkeys&&!CanTakeOver(hwnd)){DisableHotkeys(hwnd);UpdateTrayPanel();}
+        return 0;
     case WM_HOTKEY:
         if(w==panelKey && panelShortcut){OpenTrayPanel(hwnd);return 0;}
-        if (!hotkeys) return 0;
-        if (w == upKey) audio.Step(true);
-        else if (w == downKey) audio.Step(false);
-        else if (w == muteKey) audio.ToggleMute();
-        ShowFlyout(hwnd); return 0;
+        if(!hotkeys || (w!=upKey && w!=downKey && w!=muteKey))return 0;
+        if(!CanTakeOver(hwnd)){DisableHotkeys(hwnd);UpdateTrayPanel();return 0;}
+        if(!(w==muteKey?audio.ToggleMute():audio.Step(w==upKey))){
+            DisableHotkeys(hwnd);UpdateTrayPanel();return 0;
+        }
+        ShowFlyout(hwnd);return 0;
     case nagi::notification_access:
         if(notifications.Current(static_cast<unsigned>(l)))NotificationResult(hwnd,notifications.Finish(hwnd,w!=0,static_cast<unsigned>(l)),true);
         return 0;
@@ -811,14 +860,18 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         return 0;
     }
     case WM_WTSSESSION_CHANGE:
-        if(w==WTS_SESSION_LOCK||w==WTS_SESSION_LOGOFF||w==WTS_CONSOLE_DISCONNECT||w==WTS_REMOTE_DISCONNECT){sessionLocked=true;DismissNotification(hwnd);}
-        else if(w==WTS_SESSION_UNLOCK)sessionLocked=false;
+        if(w==WTS_SESSION_LOCK||w==WTS_SESSION_LOGOFF||w==WTS_CONSOLE_DISCONNECT||w==WTS_REMOTE_DISCONNECT){
+            sessionLocked=true;DisableHotkeys(hwnd);
+            volumeOverlay=powerOverlay=brightnessOverlay=activityOverlay=false;ClearNotification();
+            KillTimer(hwnd,hideTimer);KillTimer(hwnd,progressTimer);KillTimer(hwnd,desktopTimer);
+            ShowWindow(hwnd,SW_HIDE);nagi::tray::Hide();
+        } else if(w==WTS_SESSION_UNLOCK){sessionLocked=false;ShowMusic(hwnd);}
         return 0;
     case nagi::brightness_result:
         brightnessControl.Complete();
         if(w) {
             brightness=static_cast<DWORD>(l);brightnessKnown=true;
-            if(!paused){volumeOverlay=powerOverlay=activityOverlay=false;ClearNotification();brightnessOverlay=true;KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);if(trayReady)SetTimer(hwnd,hideTimer,2200,nullptr);}
+            if(!paused&&!sessionLocked){volumeOverlay=powerOverlay=activityOverlay=false;ClearNotification();brightnessOverlay=true;KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);if(trayReady)SetTimer(hwnd,hideTimer,2200,nullptr);}
         } else if(!paused)MessageBoxW(hwnd,L"This display does not expose a usable DDC/CI brightness control. Use Windows display settings.",L"Nagi",MB_OK|MB_ICONINFORMATION);
         return 0;
     case WM_INPUT:
@@ -834,6 +887,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         }
         return TRUE;
     case WM_POWERBROADCAST:
+        if(w==PBT_APMSUSPEND){DisableHotkeys(hwnd);UpdateTrayPanel();}
         if(w==PBT_APMRESUMEAUTOMATIC && paused && pauseDeadline && GetTickCount64()>=pauseDeadline){SetPaused(hwnd,false);UpdateTrayPanel();}
         if (w==PBT_APMPOWERSTATUSCHANGE || w==PBT_APMRESUMEAUTOMATIC) ObservePower(hwnd);
         if (w==PBT_POWERSETTINGCHANGE) ObserveBrightness(hwnd,l);
@@ -868,6 +922,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         else if (w == progressTimer && MusicVisible() && expanded && !suppressed) InvalidateRect(hwnd,nullptr,FALSE);
         else if (w == desktopTimer) {
             const bool hide=IsFullscreen(hwnd);
+            if(hotkeys&&!CanTakeOver(hwnd)){DisableHotkeys(hwnd);UpdateTrayPanel();}
             if (hide && !suppressed) {
                 if(notificationOverlay){DismissNotification(hwnd);}
                 suppressed=true; KillTimer(hwnd,progressTimer); ShowWindow(hwnd,SW_HIDE);
@@ -920,6 +975,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         return 0;
     }
     case WM_DESTROY:
+        DisableHotkeys(hwnd);takeoverHost=nullptr;
         nagi::tray::Destroy();notifications.Stop();ClearNotification();
         if(sessionEvents)WTSUnRegisterSessionNotification(hwnd);
         KillTimer(hwnd,pauseTimer);UnregisterHotKey(hwnd,panelKey);
