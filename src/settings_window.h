@@ -83,6 +83,7 @@ inline void Theme(){
 inline void Choose(int index){
     if(index<0||index>=categoryCount||index==selected)return;
     const int old=selected;selected=index;scroll=0;
+    for(auto child:buttons)controls::ResetSwitch(child);
     StopPage();
     if(visual::palette.motion){pageStart=GetTickCount64();if(!SetTimer(window,pageTimer,15,nullptr))pageStart=0;}
     InvalidateRect(nav[old],nullptr,FALSE);InvalidateRect(nav[selected],nullptr,FALSE);Populate();
@@ -135,7 +136,7 @@ inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
             const int reserve=D(row.checked?68:34);
             controls::Text(dc,row.label,RECT{r.left+D(16)+slide,r.top+D(8),r.right-reserve,r.top+D(30)},font,primary,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
             controls::Text(dc,row.detail,RECT{r.left+D(16)+slide,r.top+D(31),r.right-reserve,r.bottom-D(7)},small,secondary,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
-            if(row.checked)controls::Toggle(dc,RECT{r.right-D(58),r.top+D(19),r.right-D(16),r.top+D(41)},*row.checked,dpi);
+            if(row.checked)controls::Toggle(dc,RECT{r.right-D(58),r.top+D(19),r.right-D(16),r.top+D(41)},*row.checked,dpi,controls::SwitchProgress(item->hwndItem,*row.checked));
             else if(!disabled){
                 HPEN pen=CreatePen(PS_SOLID,std::max(1,D(1)),p.muted);
                 auto old=SelectObject(dc,pen);
