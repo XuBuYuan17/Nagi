@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include "i18n.h"
 #include <string>
 #include <vector>
 #include <utility>
@@ -17,10 +18,10 @@ inline int selected=0;
 inline constexpr int first=1000,maxRows=7,navId=900;
 inline HWND buttons[maxRows]{},details[maxRows]{};
 inline int D(int x){return MulDiv(x,window?GetDpiForWindow(window):96,96);}
-inline constexpr const wchar_t* categories[]={L"常规",L"音乐与歌词",L"桌面与外观",L"系统活动",L"通知与隐私",L"关于与诊断"};
+inline constexpr const wchar_t* categories[]={L"常规",L"音乐与歌词",L"桌面布局",L"个性化",L"系统活动",L"通知与隐私",L"关于与诊断"};
 inline void Populate(){
     if(!window||!title||selected<0||selected>=static_cast<int>(pages.size()))return;
-    SetWindowTextW(title,categories[selected]);
+    SetWindowTextW(title,nagi::i18n::T(categories[selected]));
     const auto& page=pages[selected];
     for(int i=0;i<maxRows;++i){
         const bool show=i<static_cast<int>(page.size());
@@ -34,14 +35,22 @@ inline void Populate(){
     }
     InvalidateRect(window,nullptr,TRUE);
 }
+inline void RefreshLanguage(){
+    if(!window)return;
+    SetWindowTextW(window,nagi::i18n::T(L"Nagi · 设置"));
+    SendMessageW(nav,LB_RESETCONTENT,0,0);
+    for(auto category:categories)SendMessageW(nav,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(nagi::i18n::T(category)));
+    SendMessageW(nav,LB_SETCURSEL,selected,0);
+    Populate();
+}
 inline void SetPages(std::vector<Page> value){pages=std::move(value);if(window&&IsWindowVisible(window))Populate();}
 inline void Layout(){
     RECT r{};GetClientRect(window,&r);
-    const int left=D(150), width=std::max(D(180),static_cast<int>(r.right)-left-D(18));
+    const int left=D(184), width=std::max(D(180),static_cast<int>(r.right)-left-D(18));
     HFONT old=font,oldHeading=heading;
     font=CreateFontW(-D(14),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
     heading=CreateFontW(-D(22),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
-    MoveWindow(nav,D(12),D(12),D(124),std::max(D(100),static_cast<int>(r.bottom)-D(24)),TRUE);
+    MoveWindow(nav,D(12),D(12),D(158),std::max(D(100),static_cast<int>(r.bottom)-D(24)),TRUE);
     SendMessageW(nav,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
     MoveWindow(title,left,D(12),width,D(32),TRUE);
     SendMessageW(title,WM_SETFONT,reinterpret_cast<WPARAM>(heading),TRUE);
@@ -71,7 +80,7 @@ inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         };
         nav=make(L"LISTBOX",L"",WS_VISIBLE|WS_TABSTOP|LBS_NOTIFY|LBS_NOINTEGRALHEIGHT,navId);
         title=make(L"STATIC",L"",WS_VISIBLE,901);
-        for(auto category:categories)SendMessageW(nav,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(category));
+        for(auto category:categories)SendMessageW(nav,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(nagi::i18n::T(category)));
         SendMessageW(nav,LB_SETCURSEL,selected,0);
         for(int i=0;i<maxRows;++i){
             buttons[i]=make(L"BUTTON",L"",WS_TABSTOP|BS_OWNERDRAW,first+i);
@@ -135,7 +144,7 @@ inline void Open(HWND owner){
         const UINT dpi=GetDpiForWindow(owner);
         r.right=MulDiv(r.right,dpi,96);r.bottom=MulDiv(r.bottom,dpi,96);
         AdjustWindowRectExForDpi(&r,style,FALSE,0,dpi);
-        window=CreateWindowExW(0,wc.lpszClassName,L"Nagi · 设置",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,wc.hInstance,nullptr);
+        window=CreateWindowExW(0,wc.lpszClassName,nagi::i18n::T(L"Nagi · 设置"),style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,wc.hInstance,nullptr);
         if(!window)return;
     }
     Populate();ShowWindow(window,SW_RESTORE);SetForegroundWindow(window);SetFocus(nav);

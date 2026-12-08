@@ -21,7 +21,7 @@ class NotificationProvider {
     bool active_=false;
 public:
     enum class Result { unavailable, denied, pending, active, failed };
-    struct Item { std::wstring app,title,body; };
+    struct Item { std::wstring app,title,body,appId; };
     static bool HasIdentity() {
         UINT32 length=0;
         return GetCurrentPackageFullName(&length,nullptr)==ERROR_INSUFFICIENT_BUFFER;
@@ -81,13 +81,15 @@ public:
         try{if(listener_.GetAccessStatus()==Access::Allowed)return true;}catch(...){}
         Stop();return false;
     }
-    bool Read(unsigned id,unsigned generation,bool includeText,Item& result) {
+    bool Read(unsigned id,unsigned generation,bool includeText,Item& result,const std::wstring& excludedApp={}) {
         if(!Current(generation)||!CheckAccess())return false;
         try{
             auto item=listener_.GetNotification(id);
             if(!item)return false;
             result.app=item.AppInfo().DisplayInfo().DisplayName().c_str();
             if(result.app.empty())result.app=L"Windows";
+            result.appId=item.AppInfo().AppUserModelId().c_str();
+            if(!excludedApp.empty() && result.appId==excludedApp)return false;
             if(result.app.size()>80)result.app.resize(80);
             if(includeText){
                 auto binding=item.Notification().Visual().GetBinding(winrt::Windows::UI::Notifications::KnownNotificationBindings::ToastGeneric());
