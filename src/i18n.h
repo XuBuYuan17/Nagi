@@ -5,6 +5,8 @@
 namespace nagi::i18n {
 inline std::atomic_bool english{false};
 inline constexpr std::pair<std::wstring_view,const wchar_t*> strings[]={
+    {L"桌面布局",L"Desktop layout"},
+    {L"个性化",L"Appearance"},
     {L"实验性 Acrylic",L"Experimental Acrylic"},
     {L"仅临时浮窗，依赖 Windows 11 与透明效果设置",L"Transient cards only; requires Windows 11 and system transparency"},
     {L"\nAcrylic 已启用：",L"\nAcrylic enabled: "},
