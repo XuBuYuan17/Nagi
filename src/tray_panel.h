@@ -7,6 +7,7 @@
 #include <string>
 #include <cmath>
 #include <utility>
+#include "visual_theme.h"
 
 namespace nagi::tray {
 inline constexpr UINT actionMessage=WM_APP+20;
@@ -25,10 +26,30 @@ inline UINT dpi=96;
 inline constexpr int ids[]={musicAction,audioAction,powerAction,brightnessAction,fullscreenAction,bridgeAction,pauseAction,startupAction,advancedAction,exitAction};
 inline constexpr const wchar_t* labels[]={L"音乐与歌词",L"音量提示",L"电源提示",L"亮度提示",L"全屏避让",L"哲听联动",L"暂停展示",L"开机启动",L"更多设置",L"退出 Nagi"};
 inline int D(int x){return MulDiv(x,dpi,96);}
-inline COLORREF Bg(){return state.contrast?GetSysColor(COLOR_WINDOW):state.light?RGB(249,249,249):RGB(38,38,38);}
-inline COLORREF Fg(){return state.contrast?GetSysColor(COLOR_WINDOWTEXT):state.light?RGB(30,30,30):RGB(245,245,245);}
-inline COLORREF Muted(){return state.contrast?Fg():state.light?RGB(96,96,96):RGB(177,177,177);}
-inline COLORREF Accent(){return state.contrast?GetSysColor(COLOR_HIGHLIGHT):state.light?RGB(0,103,192):RGB(153,200,255);}
+inline COLORREF Bg(){return visual::palette.bg;}
+inline COLORREF Fg(){return visual::palette.fg;}
+inline COLORREF Muted(){return visual::palette.muted;}
+inline COLORREF Accent(){return visual::palette.accent;}
+inline constexpr visual::Glyph glyphs[]={visual::Glyph::music,visual::Glyph::volume,visual::Glyph::battery,visual::Glyph::sun,
+    visual::Glyph::monitor,visual::Glyph::headphones,visual::Glyph::pause,visual::Glyph::power,visual::Glyph::settings,visual::Glyph::exit};
+inline void Icon(HDC dc,visual::Glyph glyph,int x,int y,int size,COLORREF color){
+    HPEN pen=CreatePen(PS_SOLID,std::max(1,D(2)),color);if(!pen)return;
+    auto old=SelectObject(dc,pen);
+    visual::DrawGlyph(glyph,[&](float a,float b,float c,float d){
+        MoveToEx(dc,x+static_cast<int>(std::lround(a*size/24)),y+static_cast<int>(std::lround(b*size/24)),nullptr);
+        LineTo(dc,x+static_cast<int>(std::lround(c*size/24)),y+static_cast<int>(std::lround(d*size/24)));
+    });
+    SelectObject(dc,old);DeleteObject(pen);
+}
+inline constexpr UINT_PTR entranceTimer=1;
+inline ULONGLONG entranceStart=0;
+inline int finalX=0,finalY=0,offsetX=0,offsetY=0;
+inline void StopEntrance(bool finish){
+    if(!panel)return;
+    KillTimer(panel,entranceTimer);
+    if(entranceStart&&finish)SetWindowPos(panel,nullptr,finalX,finalY,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+    entranceStart=0;
+}
 inline bool Enabled(int id){
     switch(id){case musicAction:return state.music;case audioAction:return state.audio;case powerAction:return state.power;
     case brightnessAction:return state.brightness;case fullscreenAction:return state.fullscreen;case bridgeAction:return state.bridge;case pauseAction:return state.paused;case startupAction:return state.startup;default:return false;}
@@ -72,7 +93,7 @@ inline void Layout(){
     if(oldFont)DeleteObject(oldFont);if(oldTitle)DeleteObject(oldTitle);if(oldSmall)DeleteObject(oldSmall);
     InvalidateRect(panel,nullptr,FALSE);
 }
-inline void Hide(){if(panel)ShowWindow(panel,SW_HIDE);}
+inline void Hide(){if(panel){StopEntrance(false);ShowWindow(panel,SW_HIDE);}}
 inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     switch(msg){
     case WM_CREATE:
@@ -89,7 +110,7 @@ inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         HBRUSH bg=CreateSolidBrush(Bg());FillRect(dc,&r,bg);DeleteObject(bg);
         Text(dc,L"Nagi",RECT{D(16),D(12),D(210),D(42)},titleFont,Fg(),DT_SINGLELINE|DT_VCENTER);
         Text(dc,state.paused?L"展示已暂停":L"后台运行中",RECT{D(200),D(16),D(304),D(38)},smallFont,Muted(),DT_SINGLELINE|DT_RIGHT|DT_VCENTER);
-        const COLORREF tile=state.contrast?Bg():state.light?RGB(239,239,239):RGB(47,47,47);
+        const COLORREF tile=visual::palette.tile;
         Rounded(dc,RECT{D(16),D(50),D(304),D(98)},tile,state.contrast?Fg():tile,8);
         Text(dc,L"当前音乐",RECT{D(28),D(53),D(292),D(71)},smallFont,Muted(),DT_SINGLELINE|DT_VCENTER);
         Text(dc,state.track.empty()?L"暂无媒体活动":state.track,RECT{D(28),D(72),D(292),D(94)},font,Fg(),DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
@@ -104,14 +125,15 @@ inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         HDC dc=item->hDC;RECT r=item->rcItem;
         HBRUSH back=CreateSolidBrush(Bg());FillRect(dc,&r,back);DeleteObject(back);
         const bool active=idx<8&&Enabled(id),pressed=(item->itemState&ODS_SELECTED)!=0;
-        COLORREF fill=state.contrast?Bg():state.light?RGB(255,255,255):RGB(49,49,49);
-        COLORREF edge=state.contrast?Fg():state.light?RGB(222,222,222):RGB(69,69,69);
+        COLORREF fill=visual::palette.tile;
+        COLORREF edge=visual::palette.border;
         if(pressed)fill=state.contrast?GetSysColor(COLOR_BTNFACE):state.light?RGB(230,230,230):RGB(62,62,62);
         Rounded(dc,r,fill,active?Accent():edge,8);
         if(idx<8){
-            Text(dc,labels[idx],RECT{D(10),D(3),r.right-D(8),D(25)},font,Fg(),DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
-            Text(dc,active?L"开启":L"关闭",RECT{D(10),D(24),r.right-D(8),r.bottom-D(3)},smallFont,active&&!state.contrast?Accent():Muted(),DT_SINGLELINE|DT_VCENTER);
-        }else Text(dc,labels[idx],r,font,Fg(),DT_SINGLELINE|DT_CENTER|DT_VCENTER);
+            Icon(dc,glyphs[idx],D(9),D(13),D(18),active?Accent():Fg());
+            Text(dc,labels[idx],RECT{D(34),D(3),r.right-D(6),D(25)},font,Fg(),DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+            Text(dc,active?L"开启":L"关闭",RECT{D(34),D(24),r.right-D(6),r.bottom-D(3)},smallFont,active&&!state.contrast?Accent():Muted(),DT_SINGLELINE|DT_VCENTER);
+        }else {Icon(dc,glyphs[idx],D(12),D(9),D(18),Fg());r.left+=D(26);Text(dc,labels[idx],r,font,Fg(),DT_SINGLELINE|DT_CENTER|DT_VCENTER);}
         if(item->itemState&ODS_FOCUS){InflateRect(&r,-D(3),-D(3));DrawFocusRect(dc,&r);}
         return TRUE;
     }
@@ -122,11 +144,21 @@ inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
             PostMessageW(owner,actionMessage,id,0);
         }return 0;
     case WM_KEYDOWN:if(w==VK_ESCAPE){Hide();return 0;}break;
+    case WM_TIMER:
+        if(w==entranceTimer){
+            if(!entranceStart||!IsWindowVisible(hwnd)){StopEntrance(false);return 0;}
+            const double t=std::min(1.,(GetTickCount64()-entranceStart)/120.);
+            const double rest=(1.-t)*(1.-t);
+            SetWindowPos(hwnd,nullptr,finalX+static_cast<int>(std::lround(offsetX*rest)),finalY+static_cast<int>(std::lround(offsetY*rest)),0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+            if(t>=1.)StopEntrance(true);
+            return 0;
+        }break;
     case WM_DPICHANGED:
-        Layout();
+        StopEntrance(false);Layout();
         {auto r=reinterpret_cast<const RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,D(320),D(386),SWP_NOZORDER|SWP_NOACTIVATE);}
         return 0;
     case WM_DESTROY:
+        StopEntrance(false);
         if(font)DeleteObject(font);if(titleFont)DeleteObject(titleFont);if(smallFont)DeleteObject(smallFont);
         font=titleFont=smallFont=nullptr;return 0;
     }
@@ -175,7 +207,20 @@ inline void Open(HWND host){
     const HRESULT rounded=DwmSetWindowAttribute(panel,DWMWA_WINDOW_CORNER_PREFERENCE,&corners,sizeof(corners));
     SetWindowPos(panel,HWND_TOPMOST,x,y,width,height,SWP_NOACTIVATE);
     if(FAILED(rounded)){HRGN region=CreateRoundRectRgn(0,0,width+1,height+1,D(16),D(16));if(region&&!SetWindowRgn(panel,region,TRUE))DeleteObject(region);}
-    UpdateLabels();ShowWindow(panel,SW_SHOW);SetForegroundWindow(panel);SetFocus(GetDlgItem(panel,musicAction));
+    UpdateLabels();
+    finalX=x;finalY=y;offsetX=0;offsetY=0;
+    if(visual::palette.motion){
+        // Slide a few DIP from the tray edge, with no perpetual animation or layered surface.
+        offsetX=edge==2?-D(6):edge==3?D(6):0;
+        offsetY=edge==0?-D(6):edge==1?D(6):0;
+        offsetX=std::clamp(x+offsetX,static_cast<int>(work.left),std::max(static_cast<int>(work.left),static_cast<int>(work.right)-width))-x;
+        offsetY=std::clamp(y+offsetY,static_cast<int>(work.top),std::max(static_cast<int>(work.top),static_cast<int>(work.bottom)-height))-y;
+        if((offsetX||offsetY)&&SetTimer(panel,entranceTimer,15,nullptr)){
+            entranceStart=GetTickCount64();
+            SetWindowPos(panel,nullptr,x+offsetX,y+offsetY,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+        }
+    }
+    ShowWindow(panel,SW_SHOW);SetForegroundWindow(panel);SetFocus(GetDlgItem(panel,musicAction));
 }
 inline bool Translate(MSG& msg){
     if(!panel||!IsWindowVisible(panel))return false;
