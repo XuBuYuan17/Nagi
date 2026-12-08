@@ -17,6 +17,7 @@ struct State {
     bool light=false,contrast=false,music=true,audio=true,power=true,brightness=true,fullscreen=true,bridge=false;
     std::wstring track;
     bool paused=false,startup=false;
+    bool operator==(const State&) const = default;
 };
 inline State state;
 inline HWND panel=nullptr,owner=nullptr;
@@ -64,17 +65,24 @@ inline void Rounded(HDC dc,RECT r,COLORREF fill,COLORREF border,int radius){
     RoundRect(dc,r.left,r.top,r.right,r.bottom,D(radius),D(radius));
     SelectObject(dc,op);SelectObject(dc,ob);DeleteObject(p);DeleteObject(b);
 }
+inline const wchar_t* Label(int i){return ids[i]==pauseAction && state.paused?L"恢复展示":labels[i];}
 inline void UpdateLabels(){
     if(!panel)return;
     for(size_t i=0;i<10;++i) {
         HWND child=GetDlgItem(panel,ids[i]);
-        std::wstring name=labels[i];
-        if(i<8) name+=Enabled(ids[i])?L" · 开启":L" · 关闭";
+        std::wstring name=Label(static_cast<int>(i));
+        if(ids[i]==pauseAction)name+=state.paused?L" · 已暂停":L" · 展示中";
+        else if(i<8)name+=Enabled(ids[i])?L" · 开启":L" · 关闭";
         SetWindowTextW(child,name.c_str());InvalidateRect(child,nullptr,FALSE);
     }
     InvalidateRect(panel,nullptr,FALSE);
 }
-inline void SetState(State value){state=std::move(value);if(panel && IsWindowVisible(panel))UpdateLabels();}
+inline void SetState(State value){
+    const bool changed=!(state==value);
+    state=std::move(value);
+    if(panel && IsWindowVisible(panel) && changed)UpdateLabels();
+}
+inline void RefreshTheme(){if(panel && IsWindowVisible(panel)){if(!visual::palette.motion)StopEntrance(true);visual::ApplyWindow(panel);UpdateLabels();}}
 inline void Layout(){
     dpi=GetDpiForWindow(panel);
     if(!dpi)dpi=96;
@@ -114,7 +122,7 @@ inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         Rounded(dc,RECT{D(16),D(50),D(304),D(98)},tile,state.contrast?Fg():tile,8);
         Text(dc,L"当前音乐",RECT{D(28),D(53),D(292),D(71)},smallFont,Muted(),DT_SINGLELINE|DT_VCENTER);
         Text(dc,state.track.empty()?L"暂无媒体活动":state.track,RECT{D(28),D(72),D(292),D(94)},font,Fg(),DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
-        Text(dc,L"系统活动 · 独立开关",RECT{D(16),D(316),D(304),D(331)},smallFont,Muted(),DT_SINGLELINE|DT_VCENTER);
+        Text(dc,L"管理",RECT{D(16),D(316),D(304),D(331)},smallFont,Muted(),DT_SINGLELINE|DT_VCENTER);
         EndPaint(hwnd,&ps);return 0;
     }
     case WM_DRAWITEM:{
@@ -131,8 +139,8 @@ inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         Rounded(dc,r,fill,active?Accent():edge,8);
         if(idx<8){
             Icon(dc,glyphs[idx],D(9),D(13),D(18),active?Accent():Fg());
-            Text(dc,labels[idx],RECT{D(34),D(3),r.right-D(6),D(25)},font,Fg(),DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
-            Text(dc,active?L"开启":L"关闭",RECT{D(34),D(24),r.right-D(6),r.bottom-D(3)},smallFont,active&&!state.contrast?Accent():Muted(),DT_SINGLELINE|DT_VCENTER);
+            Text(dc,Label(idx),RECT{D(34),D(3),r.right-D(6),D(25)},font,Fg(),DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+            Text(dc,id==pauseAction?(state.paused?L"已暂停":L"展示中"):(active?L"开启":L"关闭"),RECT{D(34),D(24),r.right-D(6),r.bottom-D(3)},smallFont,active&&!state.contrast?Accent():Muted(),DT_SINGLELINE|DT_VCENTER);
         }else {Icon(dc,glyphs[idx],D(12),D(9),D(18),Fg());r.left+=D(26);Text(dc,labels[idx],r,font,Fg(),DT_SINGLELINE|DT_CENTER|DT_VCENTER);}
         if(item->itemState&ODS_FOCUS){InflateRect(&r,-D(3),-D(3));DrawFocusRect(dc,&r);}
         return TRUE;
@@ -176,7 +184,7 @@ inline void Open(HWND host){
     if(!panel){
         WNDCLASSW wc{};wc.lpfnWndProc=Proc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"NagiTrayPanel";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
         RegisterClassW(&wc);
-        panel=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_CONTROLPARENT,wc.lpszClassName,L"Nagi settings",
+        panel=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_CONTROLPARENT,wc.lpszClassName,L"Nagi 管理面板",
             WS_POPUP|WS_CLIPCHILDREN,center.x,center.y,320,386,nullptr,nullptr,wc.hInstance,nullptr);
         if(!panel)return;
     }
