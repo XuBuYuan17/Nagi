@@ -24,7 +24,7 @@ static float volume = 0;
 static bool muted = false, hasAudio = false, trayReady = false, hotkeys = false;
 static UINT taskbarCreated;
 constexpr UINT trayMessage = WM_APP + 3;
-constexpr UINT_PTR hideTimer = 1;
+constexpr UINT_PTR hideTimer = 1, progressTimer = 2;
 constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4;
 constexpr int upKey = 101, downKey = 102, muteKey = 103;
 
@@ -46,16 +46,30 @@ static void Position(HWND hwnd) {
     MONITORINFO info{sizeof(MONITORINFO)};
     if (!GetMonitorInfoW(monitor, &info)) return;
     const UINT dpi = GetDpiForWindow(hwnd);
-    const auto& work = info.rcWork;
+    RECT work = info.rcWork;
+    APPBARDATA bar{sizeof(APPBARDATA)};
+    bar.rc=info.rcMonitor; bar.uEdge=ABE_TOP;
+    if (work.top==info.rcMonitor.top && SHAppBarMessage(ABM_GETAUTOHIDEBAREX,&bar))
+        work.top+=MulDiv(12,dpi,96);
     const int width = std::min(MulDiv(MusicVisible() ? 340 : 260, dpi, 96), static_cast<int>(work.right - work.left));
     const int height = std::min(MulDiv(MusicVisible() ? (expanded ? 208 : 38) : 48, dpi, 96), static_cast<int>(work.bottom - work.top));
     const int margin = MulDiv(10, dpi, 96);
-    SetWindowPos(hwnd, HWND_TOPMOST, work.left + (work.right - work.left - width) / 2,
-        work.top + std::min(margin, static_cast<int>(work.bottom - work.top - height)), width, height, SWP_NOACTIVATE);
-    RECT rc{}; GetClientRect(hwnd, &rc);
-    const int diameter = MulDiv(16, GetDpiForWindow(hwnd), 96);
-    HRGN region = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, diameter, diameter);
-    if (region && !SetWindowRgn(hwnd, region, TRUE)) DeleteObject(region);
+    if (width<=0 || height<=0) return;
+    const int x=work.left+(work.right-work.left-width)/2;
+    const int y=work.top+std::min(margin,static_cast<int>(work.bottom-work.top-height));
+    RECT old{}; GetWindowRect(hwnd,&old);
+    if (old.left!=x || old.top!=y || old.right-old.left!=width || old.bottom-old.top!=height)
+        SetWindowPos(hwnd,HWND_TOPMOST,x,y,width,height,SWP_NOACTIVATE);
+    RECT rc{}; GetClientRect(hwnd,&rc);
+    const int diameter=MulDiv(16,GetDpiForWindow(hwnd),96);
+    static int regionW=-1,regionH=-1,regionD=-1;
+    if (regionW!=rc.right || regionH!=rc.bottom || regionD!=diameter) {
+        HRGN region=CreateRoundRectRgn(0,0,rc.right+1,rc.bottom+1,diameter,diameter);
+        if (region) {
+            if (SetWindowRgn(hwnd,region,TRUE)) { regionW=rc.right; regionH=rc.bottom; regionD=diameter; }
+            else DeleteObject(region);
+        }
+    }
 }
 static bool InitGraphics() {
     return SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf()))
@@ -100,7 +114,7 @@ static void Paint(HWND hwnd) {
                     D2D1::RectF(left,top,right,bottom),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
             };
             if (!expanded) {
-                const auto line=music.lyric.empty() ? music.title+(music.artist.empty()?L"":L" · "+music.artist) : music.lyric;
+                const auto line=(!music.playing || music.lyric.empty()) ? music.title+(music.artist.empty()?L"":L" · "+music.artist) : music.lyric;
                 draw(music.playing?L"♫":L"Ⅱ",8,0,32,s.height,accent);
                 draw(line,38,0,s.width-30,s.height,fg);
                 draw(L"⌄",s.width-26,0,s.width-6,s.height,fg);
@@ -120,7 +134,12 @@ static void Paint(HWND hwnd) {
                     draw(labels[i],x+2,58,x+third-2,88,enabled[i]?fg:track);
                 }
                 brush->SetColor(track);
-                target->DrawLine(D2D1::Point2F(12,98),D2D1::Point2F(s.width-12,98),brush.Get(),.7f);
+                target->DrawLine(D2D1::Point2F(12,98),D2D1::Point2F(s.width-12,98),brush.Get(),2.f);
+                if (music.timelineValid) {
+                    const float ratio=static_cast<float>(music.PositionMs())/static_cast<float>(music.durationMs);
+                    brush->SetColor(accent);
+                    target->DrawLine(D2D1::Point2F(12,98),D2D1::Point2F(12+(s.width-24)*ratio,98),brush.Get(),2.f);
+                }
                 textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                 draw(L"Up next",14,101,s.width-14,123,accent);
                 if (music.next.empty()) draw(L"Queue unavailable from this player",14,125,s.width-14,151,fg);
@@ -150,6 +169,7 @@ static void Paint(HWND hwnd) {
     EndPaint(hwnd,&ps);
 }
 static void ShowMusic(HWND hwnd) {
+    KillTimer(hwnd,progressTimer);
     if (volumeOverlay) return;
     if (music.title.empty()) {
         expanded=false;
@@ -158,11 +178,13 @@ static void ShowMusic(HWND hwnd) {
         return;
     }
     Position(hwnd);
-    ShowWindow(hwnd,SW_SHOWNOACTIVATE);
+    if (!IsWindowVisible(hwnd)) ShowWindow(hwnd,SW_SHOWNOACTIVATE);
+    if (expanded && music.playing && music.timelineValid) SetTimer(hwnd,progressTimer,1000,nullptr);
     InvalidateRect(hwnd,nullptr,FALSE);
 }
 static void ShowFlyout(HWND hwnd) {
     volumeOverlay=true;
+    KillTimer(hwnd,progressTimer);
     hasAudio = audio.Read(volume, muted);
     Position(hwnd);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -263,6 +285,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         InvalidateRect(hwnd,nullptr,FALSE); return 0;
     case WM_TIMER:
         if (w == hideTimer) { KillTimer(hwnd,hideTimer); volumeOverlay=false; ShowMusic(hwnd); }
+        else if (w == progressTimer && MusicVisible() && expanded) InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     case WM_MOUSEWHEEL:
         if (MusicVisible()) return 0;
@@ -276,7 +299,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
             const float width=bounds.right/scale;
             if (!expanded) { expanded=true; ShowMusic(hwnd); }
             else if (dy<52 && dx>width-44) { expanded=false; ShowMusic(hwnd); }
-            else if (dy>=58 && dy<=88 && dx>=12 && dx<=width-12) {
+            else if (dy>=58 && dy<=88 && dx>=12 && dx<width-12) {
                 const int i=static_cast<int>((dx-12)/((width-24)/3));
                 if (i==0 && music.previous) media.Command(nagi::MediaAction::previous);
                 if (i==1 && music.toggle) media.Command(nagi::MediaAction::toggle);
@@ -295,7 +318,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         else if (l == WM_LBUTTONUP) { if (!music.title.empty()) { volumeOverlay=false; KillTimer(hwnd,hideTimer); expanded=!expanded; ShowMusic(hwnd); } else ShowFlyout(hwnd); }
         return 0;
     case WM_DESTROY:
-        KillTimer(hwnd,hideTimer); DisableHotkeys(hwnd); media.Stop(); audio.Stop(); Tray(hwnd,false);
+        KillTimer(hwnd,hideTimer); KillTimer(hwnd,progressTimer); DisableHotkeys(hwnd); media.Stop(); audio.Stop(); Tray(hwnd,false);
         PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(hwnd,message,w,l);
@@ -314,7 +337,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
     HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
         wc.lpszClassName,L"Nagi",WS_POPUP,0,0,260,48,nullptr,nullptr,instance,nullptr);
     if (!hwnd) { CoUninitialize(); return 3; }
-    audio.Start(hwnd); media.Start(hwnd); Tray(hwnd,true); ShowFlyout(hwnd);
+    audio.Start(hwnd); media.Start(hwnd); Tray(hwnd,true); if (!trayReady) ShowFlyout(hwnd);
     MSG message{}; BOOL result;
     while ((result=GetMessageW(&message,nullptr,0,0))>0) {
         TranslateMessage(&message); DispatchMessageW(&message);
