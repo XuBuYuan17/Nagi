@@ -17,6 +17,8 @@
 #include "tray_panel.h"
 #include "background.h"
 #include "brightness_control.h"
+#include "notification_provider.h"
+#include <wtsapi32.h>
 
 using Microsoft::WRL::ComPtr;
 static ComPtr<ID2D1Factory> factory;
@@ -30,6 +32,10 @@ static std::shared_ptr<const std::vector<uint8_t>> artworkSource;
 static void ResetTarget() { artworkBitmap.Reset(); artworkSource.reset(); brush.Reset(); target.Reset(); }
 static nagi::AudioProvider audio;
 static nagi::BrightnessControl brightnessControl;
+static nagi::NotificationProvider notifications;
+static bool notificationEnabled=false, notificationPreview=false, notificationOverlay=false, sessionLocked=false, sessionEvents=false;
+static nagi::NotificationProvider::Item notificationItem;
+static void ClearNotification(){notificationOverlay=false;notificationItem={};}
 static std::wstring audioName, activityText;
 static bool activityOverlay=false, lockHints=false, usbHints=false, rawRegistered=false;
 static HDEVNOTIFY usbNotify=nullptr;
@@ -59,7 +65,7 @@ static bool startupEnabled=false;
 static ULONGLONG pauseDeadline=0;
 constexpr UINT trayMessage = WM_APP + 3;
 constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3, pauseTimer = 4;
-constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, lockId=23, usbId=24, soundSettingsId=25, brightnessUpId=26, brightnessDownId=27, displaySettingsId=28, bluetoothSettingsId=29, outputsId=31, playerBaseId = 200;
+constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, lockId=23, usbId=24, soundSettingsId=25, brightnessUpId=26, brightnessDownId=27, displaySettingsId=28, bluetoothSettingsId=29, outputsId=31, notificationId=32, previewId=33, notificationSettingsId=34, notificationDemoId=35, playerBaseId = 200;
 constexpr int upKey = 101, downKey = 102, muteKey = 103, panelKey=104;
 
 static std::filesystem::path SettingsPath() {
@@ -95,6 +101,7 @@ static void LoadSettings() {
     bottomAnchor=ReadSetting(L"bottom_anchor",false);
     primaryMonitor=ReadSetting(L"primary_monitor",false);
     lockHints=ReadSetting(L"lock_key_hints",false);usbHints=ReadSetting(L"usb_hints",false);
+    notificationEnabled=ReadSetting(L"notifications",false);notificationPreview=ReadSetting(L"notification_preview",false);
     const auto path=SettingsPath();
     wchar_t app[1024]{};
     if(!path.empty())GetPrivateProfileStringW(L"Nagi",L"preferred_player",L"",app,1024,path.c_str());
@@ -125,8 +132,8 @@ static void Position(HWND hwnd) {
         if (bottomAnchor && work.bottom==info.rcMonitor.bottom) work.bottom-=MulDiv(12,dpi,96);
         if (!bottomAnchor && work.top==info.rcMonitor.top) work.top+=MulDiv(12,dpi,96);
     }
-    const int width = std::min(MulDiv(MusicVisible() ? 340 : 260, dpi, 96), static_cast<int>(work.right - work.left));
-    const int height = std::min(MulDiv(MusicVisible() ? (expanded ? 208 : 38) : 48, dpi, 96), static_cast<int>(work.bottom - work.top));
+    const int width = std::min(MulDiv((MusicVisible() || notificationOverlay) ? 340 : 260, dpi, 96), static_cast<int>(work.right - work.left));
+    const int height = std::min(MulDiv(MusicVisible() ? (expanded ? 208 : 38) : notificationOverlay?84:48, dpi, 96), static_cast<int>(work.bottom - work.top));
     const int margin = MulDiv(10, dpi, 96);
     if (width<=0 || height<=0) return;
     const int x=work.left+(work.right-work.left-width)/2;
@@ -204,7 +211,18 @@ static void Paint(HWND hwnd) {
         brush->SetColor(fg);
         textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        if(activityOverlay) {
+        if(activityOverlay && notificationOverlay) {
+            textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            brush->SetColor(accent);
+            const auto app=L"●  "+notificationItem.app;
+            target->DrawText(app.c_str(),static_cast<UINT32>(app.size()),textFormat.Get(),D2D1::RectF(14,5,s.width-14,27),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            brush->SetColor(fg);
+            const auto title=notificationItem.title.empty()?std::wstring(L"New notification"):notificationItem.title;
+            target->DrawText(title.c_str(),static_cast<UINT32>(title.size()),textFormat.Get(),D2D1::RectF(14,27,s.width-14,52),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            const auto body=notificationItem.body.empty()?std::wstring(L"Click to hide · Windows keeps the notification"):notificationItem.body;
+            target->DrawText(body.c_str(),static_cast<UINT32>(body.size()),textFormat.Get(),D2D1::RectF(14,52,s.width-14,78),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        } else if(activityOverlay) {
             textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             target->DrawText(activityText.c_str(),static_cast<UINT32>(activityText.size()),textFormat.Get(),
                 D2D1::RectF(10,0,s.width-10,s.height),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -343,7 +361,7 @@ static void ShowMusic(HWND hwnd) {
 }
 static void ShowFlyout(HWND hwnd) {
     if(paused && trayReady)return;
-    volumeOverlay=true; powerOverlay=false; brightnessOverlay=false; activityOverlay=false;
+    volumeOverlay=true; powerOverlay=false; brightnessOverlay=false; activityOverlay=false;ClearNotification();
     KillTimer(hwnd,progressTimer);
     hasAudio = audio.Read(volume, muted);
     Position(hwnd);
@@ -354,7 +372,7 @@ static void ShowFlyout(HWND hwnd) {
 static void ShowPower(HWND hwnd) {
     if(paused && trayReady)return;
     if (!GetSystemPowerStatus(&powerStatus)) return;
-    powerKnown=true; powerOverlay=true; volumeOverlay=false; brightnessOverlay=false; activityOverlay=false;
+    powerKnown=true; powerOverlay=true; volumeOverlay=false; brightnessOverlay=false; activityOverlay=false;ClearNotification();
     KillTimer(hwnd,progressTimer);
     Position(hwnd);
     Reveal(hwnd);
@@ -379,16 +397,26 @@ static void ObserveBrightness(HWND hwnd, LPARAM param) {
     const bool changed=brightnessKnown && value!=brightness;
     brightness=value; brightnessKnown=true;
     if (!changed || paused || !showBrightnessEnabled || volumeOverlay || powerOverlay) return;
-    brightnessOverlay=true;activityOverlay=false;
+    brightnessOverlay=true;activityOverlay=false;ClearNotification();
     KillTimer(hwnd,progressTimer);
     Position(hwnd); Reveal(hwnd); InvalidateRect(hwnd,nullptr,FALSE);
     if (trayReady) SetTimer(hwnd,hideTimer,2200,nullptr);
 }
 static void ShowActivity(HWND hwnd,const std::wstring& text) {
     if(paused || !trayReady || volumeOverlay || powerOverlay || brightnessOverlay)return;
+    if(notificationOverlay)return;
     activityText=text;activityOverlay=true;
     KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);
     SetTimer(hwnd,hideTimer,1900,nullptr);
+}
+static void ShowNotification(HWND hwnd,nagi::NotificationProvider::Item item) {
+    if(paused||sessionLocked||!trayReady||volumeOverlay||powerOverlay||brightnessOverlay)return;
+    QUERY_USER_NOTIFICATION_STATE quiet{};
+    if(FAILED(SHQueryUserNotificationState(&quiet))||quiet!=QUNS_ACCEPTS_NOTIFICATIONS)return;
+    if(IsFullscreen(hwnd))return;
+    notificationItem=std::move(item);notificationOverlay=true;activityOverlay=true;
+    KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);
+    if(suppressed || !SetTimer(hwnd,hideTimer,4500,nullptr)){ClearNotification();activityOverlay=false;ShowMusic(hwnd);}
 }
 static bool ConfigureLockHints(HWND hwnd,bool enabled) {
     RAWINPUTDEVICE device{1,6,static_cast<DWORD>(enabled?RIDEV_INPUTSINK:RIDEV_REMOVE),enabled?hwnd:nullptr};
@@ -524,7 +552,7 @@ static void SetPaused(HWND hwnd,bool value,unsigned minutes=0) {
     if(value && !trayReady)return;
     paused=value;pauseDeadline=0;
     KillTimer(hwnd,pauseTimer);KillTimer(hwnd,hideTimer);KillTimer(hwnd,progressTimer);KillTimer(hwnd,desktopTimer);
-    volumeOverlay=powerOverlay=brightnessOverlay=activityOverlay=false;suppressed=false;
+    volumeOverlay=powerOverlay=brightnessOverlay=activityOverlay=false;ClearNotification();suppressed=false;
     if(paused) {
         // Never intercept hardware volume keys while the island is hidden.
         DisableHotkeys(hwnd);
@@ -546,9 +574,26 @@ static void SetPanelShortcut(HWND hwnd,bool enabled,bool persist) {
     }
     if(persist)SaveSetting(hwnd,L"panel_shortcut",panelShortcut);
 }
+static void DismissNotification(HWND hwnd) {
+    if(!notificationOverlay)return;
+    ClearNotification();activityOverlay=false;KillTimer(hwnd,hideTimer);ShowMusic(hwnd);
+}
+static void NotificationResult(HWND hwnd,nagi::NotificationProvider::Result result,bool interactive) {
+    using R=nagi::NotificationProvider::Result;
+    if(result==R::pending)return;
+    notificationEnabled=result==R::active;
+    if(interactive)SaveSetting(hwnd,L"notifications",notificationEnabled);
+    if(!notificationEnabled)DismissNotification(hwnd);
+    if(!interactive||notificationEnabled)return;
+    const wchar_t* message=result==R::unavailable
+        ? L"Notification mirroring requires a package identity. This ordinary EXE cannot enable it yet."
+        : result==R::denied?L"Windows notification access was not granted. You can review notification privacy in Windows Settings."
+        : L"Notification listener unavailable on this installation.";
+    MessageBoxW(hwnd,message,L"Nagi notifications",MB_OK|MB_ICONINFORMATION);
+}
 static void ShowDiagnostics(HWND hwnd) {
     const auto yes=[](bool v){return v?L"Yes":L"No";};
-    std::wstring report=L"Nagi v0.10.0\n\n";
+    std::wstring report=L"Nagi v0.11.0\n\n";
     report+=L"Tray registered: ";report+=yes(trayReady);
     report+=L"\nMedia session: ";report+=yes(!music.title.empty());
     report+=L"\nAudio endpoint: ";report+=yes(audio.Read(volume,muted));
@@ -560,6 +605,9 @@ static void ShowDiagnostics(HWND hwnd) {
     report+=L"\nDPI: "+std::to_wstring(GetDpiForWindow(hwnd));
     report+=L"\nLock-key event registration: ";report+=yes(rawRegistered);
     report+=L"\nUSB event registration: ";report+=yes(usbNotify!=nullptr);
+    report+=L"\nPackage identity: ";report+=yes(nagi::NotificationProvider::HasIdentity());
+    report+=L"\nNotification listener active: ";report+=yes(notifications.Active());
+    report+=L"\nSession privacy events: ";report+=yes(sessionEvents);
     report+=L"\n\nLocal status only. No history or network upload.";
     MessageBoxW(hwnd,report.c_str(),L"Nagi diagnostics",MB_OK|MB_ICONINFORMATION);
 }
@@ -591,6 +639,18 @@ static void ExecuteCommand(HWND hwnd,UINT command) {
         startupEnabled=nagi::background::StartupEnabled();break;
     case shortcutId: SetPanelShortcut(hwnd,!panelShortcut,true);break;
     case diagnosticsId: ShowDiagnostics(hwnd);break;
+    case notificationId:
+        if(notifications.Active()||notifications.Pending()) {
+            notifications.Stop();notificationEnabled=false;SaveSetting(hwnd,L"notifications",false);DismissNotification(hwnd);
+        } else if(MessageBoxW(hwnd,L"Allow Nagi to mirror new Windows app notifications locally? By default only the app name is shown. Windows notifications remain unchanged.",L"Nagi",MB_YESNO|MB_ICONQUESTION)==IDYES)
+            NotificationResult(hwnd,notifications.Start(hwnd,true),true);
+        break;
+    case previewId:
+        if(!notificationPreview && !sessionEvents){MessageBoxW(hwnd,L"Session privacy events are unavailable. Text previews remain disabled.",L"Nagi",MB_OK|MB_ICONINFORMATION);break;}
+        if(!notificationPreview && MessageBoxW(hwnd,L"Notification text may contain private messages or verification codes. Enable previews on the desktop?",L"Nagi",MB_YESNO|MB_ICONWARNING)!=IDYES)break;
+        notificationPreview=!notificationPreview;SaveSetting(hwnd,L"notification_preview",notificationPreview);DismissNotification(hwnd);break;
+    case notificationSettingsId: OpenSystemSettings(hwnd,L"ms-settings:notifications");break;
+    case notificationDemoId: ShowNotification(hwnd,{L"Nagi · preview",L"Notification preview",L"Sample only — not a real system message"});break;
     case lockId:
         if(ConfigureLockHints(hwnd,!lockHints)){lockHints=!lockHints;SaveSetting(hwnd,L"lock_key_hints",lockHints);}
         else MessageBoxW(hwnd,L"Lock-key event registration failed.",L"Nagi",MB_OK|MB_ICONWARNING);
@@ -643,6 +703,14 @@ static void Menu(HWND hwnd) {
     AppendMenuW(menu,MF_STRING|(startupEnabled?MF_CHECKED:MF_UNCHECKED),startupId,L"Start with Windows");
     AppendMenuW(menu,MF_STRING|(panelShortcut?MF_CHECKED:MF_UNCHECKED),shortcutId,L"Ctrl+Alt+N: open management");
     AppendMenuW(menu,MF_STRING,diagnosticsId,L"Diagnostics");
+    HMENU notificationMenu=CreatePopupMenu();
+    if(notificationMenu){
+        AppendMenuW(notificationMenu,MF_STRING|(notifications.Active()||notifications.Pending()?MF_CHECKED:MF_UNCHECKED),notificationId,L"Mirror new notifications (requires identity)");
+        AppendMenuW(notificationMenu,MF_STRING|(notificationPreview&&sessionEvents?MF_CHECKED:MF_UNCHECKED),previewId,L"Show notification text (privacy sensitive)");
+        AppendMenuW(notificationMenu,MF_STRING,notificationDemoId,L"Preview sample card");
+        AppendMenuW(notificationMenu,MF_STRING,notificationSettingsId,L"Windows notification settings");
+        if(!AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(notificationMenu),L"Notifications"))DestroyMenu(notificationMenu);
+    }
     HMENU devices=CreatePopupMenu();
     if(devices){
         AppendMenuW(devices,MF_STRING,outputsId,L"Active audio outputs");
@@ -729,11 +797,28 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         else if (w == downKey) audio.Step(false);
         else if (w == muteKey) audio.ToggleMute();
         ShowFlyout(hwnd); return 0;
+    case nagi::notification_access:
+        if(notifications.Current(static_cast<unsigned>(l)))NotificationResult(hwnd,notifications.Finish(hwnd,w!=0,static_cast<unsigned>(l)),true);
+        return 0;
+    case nagi::notification_added: {
+        if(!notifications.CheckAccess()){notificationEnabled=false;DismissNotification(hwnd);return 0;}
+        if(paused||sessionLocked||volumeOverlay||powerOverlay||brightnessOverlay)return 0;
+        QUERY_USER_NOTIFICATION_STATE quiet{};
+        if(FAILED(SHQueryUserNotificationState(&quiet))||quiet!=QUNS_ACCEPTS_NOTIFICATIONS||IsFullscreen(hwnd))return 0;
+        nagi::NotificationProvider::Item item;
+        if(notifications.Read(static_cast<unsigned>(w),static_cast<unsigned>(l),notificationPreview&&sessionEvents,item))
+            ShowNotification(hwnd,std::move(item));
+        return 0;
+    }
+    case WM_WTSSESSION_CHANGE:
+        if(w==WTS_SESSION_LOCK||w==WTS_SESSION_LOGOFF||w==WTS_CONSOLE_DISCONNECT||w==WTS_REMOTE_DISCONNECT){sessionLocked=true;DismissNotification(hwnd);}
+        else if(w==WTS_SESSION_UNLOCK)sessionLocked=false;
+        return 0;
     case nagi::brightness_result:
         brightnessControl.Complete();
         if(w) {
             brightness=static_cast<DWORD>(l);brightnessKnown=true;
-            if(!paused){volumeOverlay=powerOverlay=activityOverlay=false;brightnessOverlay=true;KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);if(trayReady)SetTimer(hwnd,hideTimer,2200,nullptr);}
+            if(!paused){volumeOverlay=powerOverlay=activityOverlay=false;ClearNotification();brightnessOverlay=true;KillTimer(hwnd,progressTimer);Position(hwnd);Reveal(hwnd);InvalidateRect(hwnd,nullptr,FALSE);if(trayReady)SetTimer(hwnd,hideTimer,2200,nullptr);}
         } else if(!paused)MessageBoxW(hwnd,L"This display does not expose a usable DDC/CI brightness control. Use Windows display settings.",L"Nagi",MB_OK|MB_ICONINFORMATION);
         return 0;
     case WM_INPUT:
@@ -779,11 +864,14 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
             } else KillTimer(hwnd,pauseTimer);
             return 0;
         }
-        if (w == hideTimer) { KillTimer(hwnd,hideTimer); volumeOverlay=false; powerOverlay=false; brightnessOverlay=false; activityOverlay=false; ShowMusic(hwnd); }
+        if (w == hideTimer) { KillTimer(hwnd,hideTimer); volumeOverlay=false; powerOverlay=false; brightnessOverlay=false; activityOverlay=false;ClearNotification(); ShowMusic(hwnd); }
         else if (w == progressTimer && MusicVisible() && expanded && !suppressed) InvalidateRect(hwnd,nullptr,FALSE);
         else if (w == desktopTimer) {
             const bool hide=IsFullscreen(hwnd);
-            if (hide && !suppressed) { suppressed=true; KillTimer(hwnd,progressTimer); ShowWindow(hwnd,SW_HIDE); }
+            if (hide && !suppressed) {
+                if(notificationOverlay){DismissNotification(hwnd);}
+                suppressed=true; KillTimer(hwnd,progressTimer); ShowWindow(hwnd,SW_HIDE);
+            }
             else if (!hide && suppressed) {
                 suppressed=false;
                 if (volumeOverlay || powerOverlay || brightnessOverlay || activityOverlay) Reveal(hwnd); else ShowMusic(hwnd);
@@ -795,7 +883,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         audio.Step(GET_WHEEL_DELTA_WPARAM(w)>0); ShowFlyout(hwnd); return 0;
     case WM_LBUTTONUP: {
         const int x = GET_X_LPARAM(l);
-        if (powerOverlay || brightnessOverlay || activityOverlay) { powerOverlay=false; brightnessOverlay=false; activityOverlay=false; KillTimer(hwnd,hideTimer); ShowMusic(hwnd); return 0; }
+        if (powerOverlay || brightnessOverlay || activityOverlay) { powerOverlay=false; brightnessOverlay=false; activityOverlay=false;ClearNotification(); KillTimer(hwnd,hideTimer); ShowMusic(hwnd); return 0; }
         if (MusicVisible()) {
             const float scale=GetDpiForWindow(hwnd)/96.f;
             const float dx=x/scale, dy=GET_Y_LPARAM(l)/scale;
@@ -832,7 +920,8 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         return 0;
     }
     case WM_DESTROY:
-        nagi::tray::Destroy();
+        nagi::tray::Destroy();notifications.Stop();ClearNotification();
+        if(sessionEvents)WTSUnRegisterSessionNotification(hwnd);
         KillTimer(hwnd,pauseTimer);UnregisterHotKey(hwnd,panelKey);
         if(rawRegistered)ConfigureLockHints(hwnd,false);
         if(usbNotify)ConfigureUsbHints(hwnd,false);
@@ -862,6 +951,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
         wc.lpszClassName,L"Nagi",WS_POPUP,0,0,260,48,nullptr,nullptr,instance,nullptr);
     if (!hwnd) { CoUninitialize(); return 3; }
     LoadSettings();
+    sessionEvents=WTSRegisterSessionNotification(hwnd,NOTIFY_FOR_THIS_SESSION)!=FALSE;
+    if(notificationEnabled)NotificationResult(hwnd,notifications.Start(hwnd,false),false);
     brightnessNotify=RegisterPowerSettingNotification(hwnd,&brightnessGuid,DEVICE_NOTIFY_WINDOW_HANDLE);
     powerKnown=GetSystemPowerStatus(&powerStatus)!=FALSE;
     audio.Start(hwnd);audioName=audio.DefaultName();
