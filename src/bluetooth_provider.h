@@ -297,7 +297,7 @@ private:
         }
         std::map<std::wstring,unsigned> epBatteries;
         std::map<std::wstring,unsigned> containerBatteries;
-        const std::vector<winrt::hstring> pnpProps{btBatteryKey,L"System.Devices.BatteryLife"};
+        auto pnpProps=winrt::single_threaded_vector<winrt::hstring>({btBatteryKey,L"System.Devices.BatteryLife"});
         // 1. PnP Devnode Battery per connected container (captures Bluetooth HFP & HID PnP battery).
         for(const auto& cid:containers){
             {std::lock_guard lock(s->mutex);if(!s->active||s->stop)return;}
@@ -322,7 +322,7 @@ private:
         std::map<std::wstring,DeviceInfo> nextExternal;
         try{
             using winrt::Windows::Devices::Power::Battery;
-            const std::vector<winrt::hstring> battProps{L"System.Devices.ContainerId"};
+            auto battProps=winrt::single_threaded_vector<winrt::hstring>({L"System.Devices.ContainerId"});
             auto battDevs=DeviceInformation::FindAllAsync(Battery::GetDeviceSelector(),battProps).get();
             for(auto const& info:battDevs){
                 {std::lock_guard lock(s->mutex);if(!s->active||s->stop)return;}
