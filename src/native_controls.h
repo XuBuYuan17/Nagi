@@ -153,7 +153,7 @@ inline void BatteryRing(HDC dc,RECT r,unsigned percent,COLORREF track,int width=
     RECT arc{r.left+inset,r.top+inset,r.right-inset,r.bottom-inset};
     HPEN trackPen=CreatePen(PS_SOLID,w,track);
     if(trackPen){auto old=SelectObject(dc,trackPen);auto brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
-        Arc(dc,arc.left,arc.top,arc.right,arc.bottom,(arc.left+arc.right)/2,arc.top,(arc.left+arc.right)/2,arc.top);
+        Ellipse(dc,arc.left,arc.top,arc.right,arc.bottom);
         SelectObject(dc,brush);SelectObject(dc,old);DeleteObject(trackPen);}
     if(percent){
         const double a=percent*6.283185307179586/100.0;
