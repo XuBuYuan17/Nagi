@@ -163,7 +163,9 @@ inline void BatteryRing(HDC dc,RECT r,unsigned percent,COLORREF track,int width=
         POINT end{cx+static_cast<int>(std::lround(rx*std::sin(a))),cy-static_cast<int>(std::lround(ry*std::cos(a)))};
         HPEN valuePen=CreatePen(PS_SOLID,w,BatteryColor(percent));
         if(valuePen){auto old=SelectObject(dc,valuePen);auto brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+            const int oldDirection=SetArcDirection(dc,AD_CLOCKWISE);
             Arc(dc,arc.left,arc.top,arc.right,arc.bottom,start.x,start.y,end.x,end.y);
+            SetArcDirection(dc,oldDirection);
             SelectObject(dc,brush);SelectObject(dc,old);DeleteObject(valuePen);}
     }
     if(charging){
@@ -185,7 +187,7 @@ inline void Toggle(HDC dc,RECT r,bool on,int dpi,float phase){
         SelectObject(dc,pen);SelectObject(dc,old);DeleteObject(b);}
     const int x=r.left+pad+static_cast<int>(std::lround((w-2*pad-d)*phase));
     // A tiny offset gives the white thumb separation without a heavy shadow.
-    HBRUSH shadow=CreateSolidBrush(RGB(0,0,0));
+    HBRUSH shadow=CreateSolidBrush(Mix(p.surface,p.primary,.14f));
     if(shadow){auto old=SelectObject(dc,shadow);auto pen=SelectObject(dc,GetStockObject(NULL_PEN));
         SetBkMode(dc,TRANSPARENT);Ellipse(dc,x,r.top+pad+1,x+d,r.bottom-pad+1);
         SelectObject(dc,pen);SelectObject(dc,old);DeleteObject(shadow);}
