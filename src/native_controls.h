@@ -163,7 +163,7 @@ inline void BatteryRing(HDC dc,RECT r,unsigned percent,COLORREF track,int width=
         POINT end{cx+static_cast<int>(std::lround(rx*std::sin(a))),cy-static_cast<int>(std::lround(ry*std::cos(a)))};
         HPEN valuePen=CreatePen(PS_SOLID,w,BatteryColor(percent));
         if(valuePen){auto old=SelectObject(dc,valuePen);auto brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
-            Arc(dc,arc.left,arc.top,arc.right,arc.bottom,end.x,end.y,start.x,start.y);
+            Arc(dc,arc.left,arc.top,arc.right,arc.bottom,start.x,start.y,end.x,end.y);
             SelectObject(dc,brush);SelectObject(dc,old);DeleteObject(valuePen);}
     }
     if(charging){
@@ -173,6 +173,7 @@ inline void BatteryRing(HDC dc,RECT r,unsigned percent,COLORREF track,int width=
     }
 }
 inline void Toggle(HDC dc,RECT r,bool on,int dpi,float phase){
+    (void)on; // Phase carries the animated visual state; retain the legacy signature.
     const auto& p=visual::palette;
     phase=std::clamp(phase,0.f,1.f);
     const int h=r.bottom-r.top,w=r.right-r.left;
