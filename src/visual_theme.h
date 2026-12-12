@@ -96,6 +96,7 @@ inline const wchar_t* UIFontFamily() {
         HDC dc=GetDC(nullptr);
         if(!dc)return L"Segoe UI";
         const wchar_t* candidates[]={L"Segoe UI Variable",L"Segoe UI",L"Microsoft YaHei UI"};
+        const wchar_t* chosen=L"Segoe UI";
         LOGFONTW lf{};lf.lfHeight=-16;lf.lfWeight=FW_NORMAL;
         for(const wchar_t* name:candidates){
             wcscpy_s(lf.lfFaceName,name);
@@ -106,10 +107,10 @@ inline const wchar_t* UIFontFamily() {
             WORD glyphs[2]{};
             const DWORD count=GetGlyphIndicesW(dc,sample,2,glyphs,GGI_MARK_NONEXISTING_GLYPHS);
             SelectObject(dc,old);DeleteObject(font);
-            if(count==2 && glyphs[0]!=0xFFFF && glyphs[1]!=0xFFFF)return name;
+            if(count==2 && glyphs[0]!=0xFFFF && glyphs[1]!=0xFFFF){chosen=name;break;}
         }
         ReleaseDC(nullptr,dc);
-        return L"Segoe UI";
+        return chosen;
     }();
     return family;
 }
