@@ -134,8 +134,10 @@ inline void Badge(HDC dc,RECT r,const std::wstring& text,HFONT font,COLORREF bg,
     Text(dc,text,r,font,fg,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_END_ELLIPSIS);
 }
 inline void StatusPill(HDC dc,RECT r,const std::wstring& text,HFONT font,COLORREF tint,COLORREF ink){
-    Round(dc,r,tint,tint,(r.bottom-r.top)/2);
-    const int d=std::max(4,(r.bottom-r.top)/5),x=r.left+8,y=(r.top+r.bottom-d)/2;
+    const int height=static_cast<int>(r.bottom-r.top);
+    Round(dc,r,tint,tint,height/2);
+    const int d=std::max(4,height/5);
+    const int x=static_cast<int>(r.left)+8,y=static_cast<int>((r.top+r.bottom-d)/2);
     HBRUSH b=CreateSolidBrush(ink);
     if(b){auto old=SelectObject(dc,b);auto pen=SelectObject(dc,GetStockObject(NULL_PEN));Ellipse(dc,x,y,x+d,y+d);SelectObject(dc,pen);SelectObject(dc,old);DeleteObject(b);}
     RECT label{r.left+8+d+5,r.top,r.right-7,r.bottom};
