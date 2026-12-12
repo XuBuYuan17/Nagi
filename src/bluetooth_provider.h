@@ -406,10 +406,11 @@ public:
                     ep.id=id;
                     ep.isBle=id.rfind(L"BluetoothLE#",0)==0;
                     ep.name=d.Name().c_str();
-                    if(auto cid=ReadContainerId(d.Properties());!cid.empty())ep.containerId=cid;
-                    if(auto batt=ReadBatteryProp(d.Properties()))ep.battery=batt;
-                    ep.glyph=ClassifyGlyph(ep.name,&d.Properties());
-                    ep.connected=ReadConnection(d.Properties());
+                    const auto p=d.Properties();
+                    if(auto cid=ReadContainerId(p);!cid.empty())ep.containerId=cid;
+                    if(auto batt=ReadBatteryProp(p))ep.battery=batt;
+                    ep.glyph=ClassifyGlyph(ep.name,&p);
+                    ep.connected=ReadConnection(p);
                     s->RebuildLogical(true,false);
                 }catch(...){}
             });
@@ -419,10 +420,11 @@ public:
                     auto it=s->endpoints.find(d.Id().c_str());
                     if(it!=s->endpoints.end()){
                         auto& ep=it->second;
-                        if(auto cid=ReadContainerId(d.Properties());!cid.empty())ep.containerId=cid;
-                        if(auto batt=ReadBatteryProp(d.Properties()))ep.battery=batt;
-                        if(ep.glyph==visual::Glyph::bluetooth)ep.glyph=ClassifyGlyph(ep.name,&d.Properties());
-                        if(auto conn=ReadConnection(d.Properties()))ep.connected=conn;
+                        const auto p=d.Properties();
+                        if(auto cid=ReadContainerId(p);!cid.empty())ep.containerId=cid;
+                        if(auto batt=ReadBatteryProp(p))ep.battery=batt;
+                        if(ep.glyph==visual::Glyph::bluetooth)ep.glyph=ClassifyGlyph(ep.name,&p);
+                        if(auto conn=ReadConnection(p))ep.connected=conn;
                         s->RebuildLogical(true,false);
                     }
                 }catch(...){}
