@@ -6,12 +6,35 @@
 #include <cmath>
 
 namespace nagi::visual {
+
+// Semantic design tokens. The legacy names (bg/fg/muted/tile/border) remain
+// available while existing windows are migrated incrementally.
 struct Palette {
     bool light=false,contrast=false,motion=false;
-    COLORREF bg=RGB(32,32,36),fg=RGB(245,245,248),muted=RGB(164,168,178),
-        accent=RGB(153,200,255),track=RGB(62,64,72),tile=RGB(44,45,52),border=RGB(58,60,68);
+
+    // Semantic surfaces and text hierarchy.
+    COLORREF canvas=RGB(28,28,30);
+    COLORREF surface=RGB(44,44,46);
+    COLORREF primary=RGB(245,245,247);
+    COLORREF secondary=RGB(174,174,178);
+    COLORREF tertiary=RGB(124,124,128);
+    COLORREF separator=RGB(58,58,60);
+    COLORREF danger=RGB(255,69,58);
+    COLORREF success=RGB(52,199,89);
+    COLORREF warning=RGB(255,159,10);
+    COLORREF batteryCritical=RGB(255,59,48);
+
+    // Compatibility tokens used by the existing renderers.
+    COLORREF bg=RGB(28,28,30);
+    COLORREF fg=RGB(245,245,247);
+    COLORREF muted=RGB(174,174,178);
+    COLORREF accent=RGB(10,132,255);
+    COLORREF track=RGB(72,72,74);
+    COLORREF tile=RGB(44,44,46);
+    COLORREF border=RGB(58,58,60);
 };
 inline Palette palette;
+
 inline double Luminance(COLORREF color) {
     const auto linear=[](double x){x/=255.;return x<=.04045?x/12.92:std::pow((x+.055)/1.055,2.4);};
     return .2126*linear(GetRValue(color))+.7152*linear(GetGValue(color))+.0722*linear(GetBValue(color));
@@ -37,18 +60,69 @@ inline void Refresh() {
     BOOL animation=FALSE;
     p.motion=!p.contrast && SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animation,0) && animation;
     if(p.contrast){
-        p.bg=GetSysColor(COLOR_WINDOW);p.fg=GetSysColor(COLOR_WINDOWTEXT);
-        p.muted=p.fg;p.accent=GetSysColor(COLOR_HIGHLIGHT);p.track=GetSysColor(COLOR_GRAYTEXT);
-        p.tile=p.bg;p.border=p.fg;
+        p.canvas=GetSysColor(COLOR_WINDOW);p.surface=GetSysColor(COLOR_BTNFACE);
+        p.primary=GetSysColor(COLOR_WINDOWTEXT);p.secondary=p.primary;p.tertiary=GetSysColor(COLOR_GRAYTEXT);
+        p.separator=p.primary;p.danger=p.primary;p.success=p.primary;p.warning=p.primary;p.batteryCritical=p.primary;
+        p.bg=p.canvas;p.fg=p.primary;p.muted=p.secondary;p.accent=GetSysColor(COLOR_HIGHLIGHT);
+        p.track=GetSysColor(COLOR_GRAYTEXT);p.tile=p.surface;p.border=p.separator;
     }else{
         if(p.light){
-            p.bg=RGB(248,249,252);p.fg=RGB(24,25,28);p.muted=RGB(96,100,110);
-            p.track=RGB(212,216,224);p.tile=RGB(255,255,255);p.border=RGB(222,225,232);
+            p.canvas=RGB(248,248,250);p.surface=RGB(255,255,255);
+            p.primary=RGB(29,29,31);p.secondary=RGB(99,99,102);p.tertiary=RGB(142,142,147);
+            p.separator=RGB(220,220,224);p.track=RGB(220,220,224);
+            p.accent=ReadAccent(true,p.canvas,RGB(0,122,255));
+        }else{
+            p.canvas=RGB(28,28,30);p.surface=RGB(44,44,46);
+            p.primary=RGB(245,245,247);p.secondary=RGB(174,174,178);p.tertiary=RGB(124,124,128);
+            p.separator=RGB(58,58,60);p.track=RGB(72,72,74);
+            p.accent=ReadAccent(false,p.canvas,RGB(10,132,255));
         }
-        p.accent=ReadAccent(p.light,p.bg,p.light?RGB(0,90,158):RGB(153,200,255));
+        p.danger=RGB(255,69,58);p.success=RGB(52,199,89);p.warning=RGB(255,159,10);
+        p.batteryCritical=RGB(255,59,48);
+        p.bg=p.canvas;p.fg=p.primary;p.muted=p.secondary;p.tile=p.surface;p.border=p.separator;
     }
     palette=p;
 }
+
+// All public layout dimensions are authored in DIPs and converted at the edge.
+inline int DpiScale(int dip,UINT dpi) { return MulDiv(dip,static_cast<int>(dpi?dpi:96),96); }
+inline float Dip(float value,UINT dpi) { return value*static_cast<float>(dpi?dpi:96)/96.f; }
+inline UINT WindowDpi(HWND hwnd) { const UINT dpi=hwnd?GetDpiForWindow(hwnd):96;return dpi?dpi:96; }
+
+// Prefer Segoe UI Variable; Windows font fallback supplies appropriate CJK glyphs.
+// Microsoft YaHei UI is a final explicit CJK-capable fallback for older systems.
+inline const wchar_t* UIFontFamily() {
+    static const wchar_t* family=[]() -> const wchar_t* {
+        HDC dc=GetDC(nullptr);
+        if(!dc)return L"Segoe UI";
+        const wchar_t* candidates[]={L"Segoe UI Variable",L"Segoe UI",L"Microsoft YaHei UI"};
+        const wchar_t* chosen=L"Segoe UI";
+        LOGFONTW lf{};lf.lfHeight=-16;lf.lfWeight=FW_NORMAL;
+        for(const wchar_t* name:candidates){
+            wcscpy_s(lf.lfFaceName,name);
+            HFONT font=CreateFontIndirectW(&lf);
+            if(!font)continue;
+            auto old=SelectObject(dc,font);
+            wchar_t sample[]=L"Ag";
+            WORD glyphs[2]{};
+            const DWORD count=GetGlyphIndicesW(dc,sample,2,glyphs,GGI_MARK_NONEXISTING_GLYPHS);
+            SelectObject(dc,old);DeleteObject(font);
+            if(count==2 && glyphs[0]!=0xFFFF && glyphs[1]!=0xFFFF){chosen=name;break;}
+        }
+        ReleaseDC(nullptr,dc);
+        return chosen;
+    }();
+    return family;
+}
+inline HFONT CreateUIFont(int pixelHeight,int weight=FW_NORMAL) {
+    LOGFONTW lf{};lf.lfHeight=-std::max(8,pixelHeight);lf.lfWeight=weight;
+    lf.lfQuality=CLEARTYPE_QUALITY;wcscpy_s(lf.lfFaceName,UIFontFamily());
+    return CreateFontIndirectW(&lf);
+}
+inline HFONT CreateDpiFont(int dip,UINT dpi,int weight=FW_NORMAL) {
+    return CreateUIFont(DpiScale(dip,dpi),weight);
+}
+
 inline bool ApplyCornerPreference(HWND hwnd) {
     const DWM_WINDOW_CORNER_PREFERENCE corner=DWMWCP_ROUND;
     return SUCCEEDED(DwmSetWindowAttribute(hwnd,DWMWA_WINDOW_CORNER_PREFERENCE,&corner,sizeof(corner)));
@@ -58,6 +132,17 @@ inline void ApplyWindow(HWND hwnd) {
     DwmSetWindowAttribute(hwnd,DWMWA_USE_IMMERSIVE_DARK_MODE,&dark,sizeof(dark));
     ApplyCornerPreference(hwnd);
 }
+// Optional Windows 11 system backdrop. Callers must retain an opaque fallback
+// and must not assume this attribute is supported on older Windows releases.
+inline bool ApplyBackdrop(HWND hwnd,DWM_SYSTEMBACKDROP_TYPE type) {
+    return hwnd && SUCCEEDED(DwmSetWindowAttribute(hwnd,DWMWA_SYSTEMBACKDROP_TYPE,&type,sizeof(type)));
+}
+inline void ClearBackdrop(HWND hwnd) {
+    if(!hwnd)return;
+    const DWM_SYSTEMBACKDROP_TYPE none=DWMSBT_NONE;
+    DwmSetWindowAttribute(hwnd,DWMWA_SYSTEMBACKDROP_TYPE,&none,sizeof(none));
+}
+
 enum class Glyph { music,play,pause,previous,next,up,down,volume,mute,sun,battery,bell,usb,keyboard,headphones,monitor,power,settings,exit,bluetooth,mouse,gamepad,lock,check };
 inline constexpr wchar_t GlyphChar(Glyph glyph) {
     switch(glyph){
@@ -103,8 +188,7 @@ inline const wchar_t* IconFontFamily() {
                 wchar_t ch = L'\xE768';
                 WORD idx = 0xFFFF;
                 const DWORD n = GetGlyphIndicesW(screen, &ch, 1, &idx, GGI_MARK_NONEXISTING_GLYPHS);
-                SelectObject(screen, old);
-                DeleteObject(f);
+                SelectObject(screen, old);DeleteObject(f);
                 if (n == 1 && idx != 0xFFFF) { chosen = name; break; }
             }
         }
