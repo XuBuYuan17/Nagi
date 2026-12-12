@@ -86,6 +86,10 @@ inline void Round(HDC dc,RECT r,COLORREF fill,COLORREF border,int radius){
     if(b&&p){auto ob=SelectObject(dc,b);auto op=SelectObject(dc,p);RoundRect(dc,r.left,r.top,r.right,r.bottom,radius,radius);SelectObject(dc,op);SelectObject(dc,ob);}
     if(p)DeleteObject(p);if(b)DeleteObject(b);
 }
+inline void Card(HDC dc,RECT r,int radius=12){
+    const auto& p=visual::palette;
+    Round(dc,r,p.surface,p.border,radius);
+}
 inline void Text(HDC dc,const std::wstring& text,RECT r,HFONT font,COLORREF color,UINT flags){
     auto old=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,color);
     DrawTextW(dc,text.c_str(),static_cast<int>(text.size()),&r,flags|DT_NOPREFIX);SelectObject(dc,old);
@@ -105,26 +109,95 @@ inline void Icon(HDC dc,visual::Glyph glyph,int x,int y,int size,COLORREF color)
         SelectObject(dc,old);DeleteObject(iconFont);
     }
     if(drew)return;
-    HPEN pen=CreatePen(PS_SOLID,std::max(1,size/12),color);if(!pen)return;
+    HPEN pen=CreatePen(PS_SOLID,std::max(1,size/16),color);if(!pen)return;
     auto old=SelectObject(dc,pen);
     visual::DrawGlyph(glyph,[&](float a,float b,float c,float d){
         MoveToEx(dc,x+static_cast<int>(std::lround(a*size/24)),y+static_cast<int>(std::lround(b*size/24)),nullptr);
         LineTo(dc,x+static_cast<int>(std::lround(c*size/24)),y+static_cast<int>(std::lround(d*size/24)));
     });SelectObject(dc,old);DeleteObject(pen);
 }
+// Borderless icon action: the surface appears only while hovered or pressed.
+inline void GhostButton(HDC dc,RECT r,visual::Glyph glyph,COLORREF ink,float hover,bool pressed=false){
+    const auto& p=visual::palette;
+    if(pressed||hover>0.f){
+        COLORREF fill=p.contrast?GetSysColor(COLOR_BTNFACE):Mix(p.surface,p.primary,pressed?.10f:.055f*std::clamp(hover,0.f,1.f));
+        HBRUSH b=CreateSolidBrush(fill);
+        if(b){auto old=SelectObject(dc,b);auto pen=SelectObject(dc,GetStockObject(NULL_PEN));
+            RoundRect(dc,r.left,r.top,r.right,r.bottom,8,8);
+            SelectObject(dc,pen);SelectObject(dc,old);DeleteObject(b);}
+    }
+    const int size=std::min(r.right-r.left,r.bottom-r.top);
+    Icon(dc,glyph,r.left+(r.right-r.left-size)/2,r.top+(r.bottom-r.top-size)/2,size,ink);
+}
 inline void Badge(HDC dc,RECT r,const std::wstring& text,HFONT font,COLORREF bg,COLORREF fg,int radius){
     Round(dc,r,bg,bg,radius);
     Text(dc,text,r,font,fg,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_END_ELLIPSIS);
 }
+inline void StatusPill(HDC dc,RECT r,const std::wstring& text,HFONT font,COLORREF tint,COLORREF ink){
+    Round(dc,r,tint,tint,(r.bottom-r.top)/2);
+    const int d=std::max(4,(r.bottom-r.top)/5),x=r.left+8,y=(r.top+r.bottom-d)/2;
+    HBRUSH b=CreateSolidBrush(ink);
+    if(b){auto old=SelectObject(dc,b);auto pen=SelectObject(dc,GetStockObject(NULL_PEN));Ellipse(dc,x,y,x+d,y+d);SelectObject(dc,pen);SelectObject(dc,old);DeleteObject(b);}
+    RECT label{r.left+8+d+5,r.top,r.right-7,r.bottom};
+    Text(dc,text,label,font,ink,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+}
+inline COLORREF BatteryColor(unsigned percent){
+    const auto& p=visual::palette;
+    return percent<=10?p.batteryCritical:percent<=20?p.warning:p.success;
+}
+// Compact ring for cards and HUDs. GDI fallback remains DPI-aware; D2D callers
+// can use the same semantic BatteryColor() with their own antialiased arc.
+inline void BatteryRing(HDC dc,RECT r,unsigned percent,COLORREF track,int width=2,bool charging=false){
+    percent=std::min(100u,percent);
+    const int w=std::max(1,width),inset=w/2+1;
+    RECT arc{r.left+inset,r.top+inset,r.right-inset,r.bottom-inset};
+    HPEN trackPen=CreatePen(PS_SOLID,w,track);
+    if(trackPen){auto old=SelectObject(dc,trackPen);auto brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+        Arc(dc,arc.left,arc.top,arc.right,arc.bottom,(arc.left+arc.right)/2,arc.top,(arc.left+arc.right)/2,arc.top);
+        SelectObject(dc,brush);SelectObject(dc,old);DeleteObject(trackPen);}
+    if(percent){
+        const double a=percent*6.283185307179586/100.0;
+        const int cx=(arc.left+arc.right)/2,cy=(arc.top+arc.bottom)/2;
+        const int rx=(arc.right-arc.left)/2,ry=(arc.bottom-arc.top)/2;
+        POINT start{cx,cy-ry};
+        POINT end{cx+static_cast<int>(std::lround(rx*std::sin(a))),cy-static_cast<int>(std::lround(ry*std::cos(a)))};
+        HPEN valuePen=CreatePen(PS_SOLID,w,BatteryColor(percent));
+        if(valuePen){auto old=SelectObject(dc,valuePen);auto brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+            Arc(dc,arc.left,arc.top,arc.right,arc.bottom,end.x,end.y,start.x,start.y);
+            SelectObject(dc,brush);SelectObject(dc,old);DeleteObject(valuePen);}
+    }
+    if(charging){
+        const int cx=(r.left+r.right)/2,cy=(r.top+r.bottom)/2;
+        HPEN pen=CreatePen(PS_SOLID,std::max(1,w),BatteryColor(percent));
+        if(pen){auto old=SelectObject(dc,pen);MoveToEx(dc,cx+1,cy-5,nullptr);LineTo(dc,cx-2,cy);LineTo(dc,cx+1,cy);LineTo(dc,cx-1,cy+5);SelectObject(dc,old);DeleteObject(pen);}
+    }
+}
 inline void Toggle(HDC dc,RECT r,bool on,int dpi,float phase){
     const auto& p=visual::palette;
-    const auto fill=Mix(p.track,p.accent,phase);
-    Round(dc,r,fill,on?p.accent:p.muted,r.bottom-r.top);
-    const int pad=MulDiv(4,dpi,96),d=r.bottom-r.top-2*pad;
-    const int x=r.left+pad+static_cast<int>(std::lround((r.right-r.left-2*pad-d)*phase));
-    COLORREF dot=on?(visual::Luminance(p.accent)>.42?RGB(24,24,24):RGB(255,255,255)):p.fg;
-    auto b=CreateSolidBrush(dot);
-    if(b){auto old=SelectObject(dc,b);auto pen=SelectObject(dc,GetStockObject(NULL_PEN));Ellipse(dc,x,r.top+pad,x+d,r.bottom-pad);SelectObject(dc,pen);SelectObject(dc,old);DeleteObject(b);}
+    phase=std::clamp(phase,0.f,1.f);
+    const int h=r.bottom-r.top,w=r.right-r.left;
+    const int pad=std::max(2,MulDiv(3,dpi,96)),d=std::max(1,h-2*pad);
+    COLORREF fill=p.contrast?(on?GetSysColor(COLOR_HIGHLIGHT):GetSysColor(COLOR_BTNFACE)):Mix(p.track,p.accent,phase);
+    HBRUSH b=CreateSolidBrush(fill);
+    if(b){auto old=SelectObject(dc,b);auto pen=SelectObject(dc,GetStockObject(NULL_PEN));
+        RoundRect(dc,r.left,r.top,r.right,r.bottom,h,h);
+        SelectObject(dc,pen);SelectObject(dc,old);DeleteObject(b);}
+    const int x=r.left+pad+static_cast<int>(std::lround((w-2*pad-d)*phase));
+    // A tiny offset gives the white thumb separation without a heavy shadow.
+    HBRUSH shadow=CreateSolidBrush(RGB(0,0,0));
+    if(shadow){auto old=SelectObject(dc,shadow);auto pen=SelectObject(dc,GetStockObject(NULL_PEN));
+        SetBkMode(dc,TRANSPARENT);Ellipse(dc,x,r.top+pad+1,x+d,r.bottom-pad+1);
+        SelectObject(dc,pen);SelectObject(dc,old);DeleteObject(shadow);}
+    HBRUSH dot=CreateSolidBrush(RGB(255,255,255));
+    if(dot){auto old=SelectObject(dc,dot);auto pen=SelectObject(dc,GetStockObject(NULL_PEN));
+        Ellipse(dc,x,r.top+pad,x+d,r.bottom-pad);
+        SelectObject(dc,pen);SelectObject(dc,old);DeleteObject(dot);}
+}
+inline void FocusRing(HDC dc,RECT r,COLORREF color,int radius=7){
+    HPEN pen=CreatePen(PS_SOLID,1,color);if(!pen)return;
+    auto old=SelectObject(dc,pen);auto brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+    RoundRect(dc,r.left,r.top,r.right,r.bottom,radius,radius);
+    SelectObject(dc,brush);SelectObject(dc,old);DeleteObject(pen);
 }
 // Buffer only dirty control paints; no permanent bitmap or render loop.
 struct Buffer {
