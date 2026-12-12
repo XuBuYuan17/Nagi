@@ -27,27 +27,40 @@
 using Microsoft::WRL::ComPtr;
 static ComPtr<ID2D1Factory> factory;
 static ComPtr<IDWriteFactory> writeFactory;
-static ComPtr<IDWriteTextFormat> textFormat;
+static ComPtr<IDWriteTextFormat> textFormat, titleFormat, captionFormat, iconFormat;
 static ComPtr<ID2D1HwndRenderTarget> target;
 static ComPtr<ID2D1SolidColorBrush> brush;
 static ComPtr<IWICImagingFactory> wic;
 static ComPtr<ID2D1Bitmap> artworkBitmap;
 static std::shared_ptr<const std::vector<uint8_t>> artworkSource;
+static bool nativeRoundedCorners = false;
+static const wchar_t* d2dIconFamily = L"Segoe MDL2 Assets";
 static void ResetTarget() { artworkBitmap.Reset(); artworkSource.reset(); brush.Reset(); target.Reset(); }
 static nagi::AudioProvider audio;
 static nagi::BrightnessControl brightnessControl;
 static nagi::NotificationProvider notifications;
 static nagi::BluetoothProvider bluetooth;
-static bool bluetoothHints=false,internalBrightnessRequest=false;
+static bool bluetoothHints=true,internalBrightnessRequest=false;
 enum class Overlay { none, volume, power, brightness, activity, notification };
 static Overlay overlay=Overlay::none;
 static bool notificationEnabled=false, notificationPreview=false, sessionLocked=false, sessionEvents=false;
 static nagi::NotificationProvider::Item notificationItem;
+struct ActivityCard {
+    nagi::visual::Glyph glyph=nagi::visual::Glyph::bell;
+    std::wstring title,subtitle,badge;
+    bool accentBadge=false;
+    int progress=-1;
+};
+static ActivityCard activityCard;
 static std::wstring excludedNotificationApp,lastNotificationApp,lastNotificationAppId;
-static void SetOverlay(Overlay value){overlay=value;if(value!=Overlay::notification)notificationItem={};}
+static void SetOverlay(Overlay value){
+    overlay=value;
+    if(value!=Overlay::notification)notificationItem={};
+    if(value!=Overlay::activity)activityCard={};
+}
 static bool HasOverlay(){return overlay!=Overlay::none;}
-static std::wstring audioName, activityText;
-static bool lockHints=false, usbHints=false, rawRegistered=false;
+static std::wstring audioName;
+static bool lockHints=true, usbHints=false, rawRegistered=false;
 static HDEVNOTIFY usbNotify=nullptr;
 static constexpr GUID usbInterface={0xa5dcbf10,0x6530,0x11d2,{0x90,0x1f,0x00,0xc0,0x4f,0xb9,0x51,0xed}};
 static nagi::MediaProvider media;
@@ -83,8 +96,8 @@ static bool animateResize=false;
 static int hoverPart=0, pressedPart=0;
 static float hoverAmount=0,hoverFrom=0,hoverTo=0;
 static ULONGLONG hoverStart=0;
-static ULONGLONG lyricStart=0;
-static std::wstring lyricBefore,lyricCurrent;
+static ULONGLONG lyricStart=0, trackBannerUntil=0;
+static std::wstring lyricBefore,lyricCurrent,lastMusicKey;
 static bool trackingPointer=false;
 static float seekFraction=0;
 static std::wstring seekTrack;
@@ -92,7 +105,7 @@ static int islandWidth=340,islandMargin=10,lyricSize=13;
 static bool reduceMotion=false, acrylicEnabled=false, acrylicActive=false;
 static ComPtr<IDWriteTextFormat> lyricFormat;
 constexpr UINT trayMessage = WM_APP + 3;
-constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3, pauseTimer = 4, resizeTimer=5, interactionTimer=6;
+constexpr UINT_PTR hideTimer = 1, progressTimer = 2, desktopTimer = 3, pauseTimer = 4, resizeTimer=5, interactionTimer=6, trackBannerTimer=7;
 constexpr int showId = 1, muteId = 2, replaceId = 3, exitId = 4, powerId = 5, lyricsId = 6, fullscreenId = 7, autoPlayerId = 8, ztBridgeId = 9, musicSettingId=10, audioSettingId=11, powerSettingId=12, bottomSettingId=13, primarySettingId=14, brightnessSettingId=15, pauseId=16, pause15Id=17, pause30Id=18, pause60Id=19, startupId=20, shortcutId=21, diagnosticsId=22, lockId=23, usbId=24, soundSettingsId=25, brightnessUpId=26, brightnessDownId=27, displaySettingsId=28, bluetoothSettingsId=29, outputsId=31, notificationId=32, previewId=33, notificationSettingsId=34, notificationDemoId=35, systemAudioId=36, mirrorAudioId=37, openPanelId=38, settingsId=39, widthId=40, marginId=41, fontId=42, motionId=43, bluetoothHintsId=44, bluetoothListId=45, internalUpId=46, internalDownId=47, excludeAppId=48, clearFilterId=49, languageId=50, acrylicId=51, playerBaseId = 200;
 constexpr int upKey = 101, downKey = 102, muteKey = 103, panelKey=104;
 
@@ -138,8 +151,8 @@ static void LoadSettings() {
     showBrightnessEnabled=ReadSetting(L"brightness",true);
     bottomAnchor=ReadSetting(L"bottom_anchor",false);
     primaryMonitor=ReadSetting(L"primary_monitor",false);
-    lockHints=ReadSetting(L"lock_key_hints",false);usbHints=ReadSetting(L"usb_hints",false);
-    bluetoothHints=ReadSetting(L"bluetooth_hints",false);
+    lockHints=ReadSetting(L"lock_key_hints",true);usbHints=ReadSetting(L"usb_hints",false);
+    bluetoothHints=ReadSetting(L"bluetooth_hints",true);
     notificationEnabled=ReadSetting(L"notifications",false);notificationPreview=ReadSetting(L"notification_preview",false);
     const auto path=SettingsPath();
     wchar_t app[1024]{};
@@ -157,24 +170,61 @@ static void LoadSettings() {
     acrylicEnabled=ReadSetting(L"acrylic",false);
 }
 static bool LightTheme() { return nagi::visual::palette.light; }
-static D2D1_COLOR_F Color(COLORREF c) {
-    return D2D1::ColorF(GetRValue(c)/255.f,GetGValue(c)/255.f,GetBValue(c)/255.f);
+static D2D1_COLOR_F Color(COLORREF c,float alpha=1.f) {
+    return D2D1::ColorF(GetRValue(c)/255.f,GetGValue(c)/255.f,GetBValue(c)/255.f,alpha);
 }
 static void Icon(nagi::visual::Glyph glyph,float x,float y,float size,D2D1_COLOR_F color) {
     brush->SetColor(color);
+    if(iconFormat && writeFactory){
+        const wchar_t ch=nagi::visual::GlyphChar(glyph);
+        ComPtr<IDWriteTextLayout> layout;
+        if(SUCCEEDED(writeFactory->CreateTextLayout(&ch,1,iconFormat.Get(),size,size,layout.GetAddressOf())) && layout){
+            layout->SetFontSize(size,DWRITE_TEXT_RANGE{0,1});
+            target->DrawTextLayout(D2D1::Point2F(x,y),layout.Get(),brush.Get());
+            return;
+        }
+    }
     const float scale=size/24.f;
     nagi::visual::DrawGlyph(glyph,[&](float a,float b,float d,float e){
         target->DrawLine(D2D1::Point2F(x+a*scale,y+b*scale),D2D1::Point2F(x+d*scale,y+e*scale),brush.Get(),1.6f);
     });
+}
+static void DrawIconBadge(nagi::visual::Glyph glyph,float x,float y,float boxSize,D2D1_COLOR_F tint,D2D1_COLOR_F iconColor) {
+    brush->SetColor(tint);
+    target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x,y,x+boxSize,y+boxSize),7.f,7.f),brush.Get());
+    const float iconSize=std::round(boxSize*0.56f);
+    Icon(glyph,x+(boxSize-iconSize)*0.5f,y+(boxSize-iconSize)*0.5f,iconSize,iconColor);
+}
+static void DrawPillBadge(const std::wstring& text,float rightX,float centerY,D2D1_COLOR_F bgColor,D2D1_COLOR_F textColor) {
+    if(text.empty()||!captionFormat||!writeFactory)return;
+    ComPtr<IDWriteTextLayout> layout;
+    float w=44.f;
+    if(SUCCEEDED(writeFactory->CreateTextLayout(text.c_str(),static_cast<UINT32>(text.size()),
+            captionFormat.Get(),160.f,22.f,layout.GetAddressOf())) && layout){
+        DWRITE_TEXT_METRICS metrics{};
+        if(SUCCEEDED(layout->GetMetrics(&metrics)))
+            w=std::clamp(metrics.widthIncludingTrailingWhitespace+14.f,38.f,94.f);
+    }
+    const float h=22.f,left=rightX-w,top=centerY-h*0.5f;
+    brush->SetColor(bgColor);
+    target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left,top,rightX,top+h),6.f,6.f),brush.Get());
+    captionFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    brush->SetColor(textColor);
+    target->DrawText(text.c_str(),static_cast<UINT32>(text.size()),captionFormat.Get(),
+        D2D1::RectF(left+2.f,top,rightX-2.f,top+h),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 static void ApplyBounds(HWND hwnd,const RECT& bounds){
     const int x=bounds.left,y=bounds.top,width=bounds.right-bounds.left,height=bounds.bottom-bounds.top;
     RECT old{}; GetWindowRect(hwnd,&old);
     if (old.left!=x || old.top!=y || old.right-old.left!=width || old.bottom-old.top!=height)
         SetWindowPos(hwnd,HWND_TOPMOST,x,y,width,height,SWP_NOACTIVATE);
-    RECT rc{}; GetClientRect(hwnd,&rc);
-    const int diameter=MulDiv(22,GetDpiForWindow(hwnd),96);
     static int regionW=-1,regionH=-1,regionD=-1;
+    if(nativeRoundedCorners){
+        if(regionW!=0){SetWindowRgn(hwnd,nullptr,TRUE);regionW=regionH=regionD=0;}
+        return;
+    }
+    RECT rc{}; GetClientRect(hwnd,&rc);
+    const int diameter=MulDiv(20,GetDpiForWindow(hwnd),96);
     if (regionW!=rc.right || regionH!=rc.bottom || regionD!=diameter) {
         HRGN region=CreateRoundRectRgn(0,0,rc.right+1,rc.bottom+1,diameter,diameter);
         if (region) {
@@ -182,7 +232,6 @@ static void ApplyBounds(HWND hwnd,const RECT& bounds){
             else DeleteObject(region);
         }
     }
-
 }
 static void StopResize(HWND hwnd,bool finish){
     if(!resizeStart)return;
@@ -228,8 +277,10 @@ static void Position(HWND hwnd) {
         if (bottomAnchor && work.bottom==info.rcMonitor.bottom) work.bottom-=MulDiv(12,dpi,96);
         if (!bottomAnchor && work.top==info.rcMonitor.top) work.top+=MulDiv(12,dpi,96);
     }
-    const int width = std::min(MulDiv((MusicVisible() || (overlay==Overlay::notification)) ? islandWidth : 260, dpi, 96), static_cast<int>(work.right - work.left));
-    const int height = std::min(MulDiv(MusicVisible() ? (expanded ? 208 : 38) : (overlay==Overlay::notification)?84:48, dpi, 96), static_cast<int>(work.bottom - work.top));
+    const int widthDip = (MusicVisible() || (overlay==Overlay::notification)) ? islandWidth : 300;
+    const int heightDip = MusicVisible() ? (expanded ? 216 : 42) : (overlay==Overlay::notification) ? 88 : 58;
+    const int width = std::min(MulDiv(widthDip, dpi, 96), static_cast<int>(work.right - work.left));
+    const int height = std::min(MulDiv(heightDip, dpi, 96), static_cast<int>(work.bottom - work.top));
     const int margin = MulDiv(islandMargin, dpi, 96);
     if (width<=0 || height<=0) return;
     const int x=work.left+(work.right-work.left-width)/2;
@@ -247,29 +298,62 @@ static void Position(HWND hwnd) {
     ApplyBounds(hwnd,desired);
 }
 
+static void SetupTextFormat(IDWriteTextFormat* fmt,DWRITE_TEXT_ALIGNMENT align=DWRITE_TEXT_ALIGNMENT_LEADING) {
+    if(!fmt)return;
+    fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    fmt->SetTextAlignment(align);
+    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
+    ComPtr<IDWriteInlineObject> sign;
+    if(writeFactory && SUCCEEDED(writeFactory->CreateEllipsisTrimmingSign(fmt,sign.GetAddressOf())))
+        fmt->SetTrimming(&trim,sign.Get());
+}
 static bool InitGraphics() {
-    return SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf()))
-        && SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-            reinterpret_cast<IUnknown**>(writeFactory.GetAddressOf())))
-        && SUCCEEDED(writeFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.f, L"zh-CN", textFormat.GetAddressOf()));
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf()))
+        || FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+            reinterpret_cast<IUnknown**>(writeFactory.GetAddressOf()))))
+        return false;
+    if (FAILED(writeFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.5f, L"zh-CN", textFormat.GetAddressOf())))
+        return false;
+    if (FAILED(writeFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.5f, L"zh-CN", titleFormat.GetAddressOf())))
+        return false;
+    if (FAILED(writeFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.5f, L"zh-CN", captionFormat.GetAddressOf())))
+        return false;
+    SetupTextFormat(textFormat.Get(),DWRITE_TEXT_ALIGNMENT_CENTER);
+    SetupTextFormat(titleFormat.Get(),DWRITE_TEXT_ALIGNMENT_LEADING);
+    SetupTextFormat(captionFormat.Get(),DWRITE_TEXT_ALIGNMENT_LEADING);
+    ComPtr<IDWriteFontCollection> fonts;
+    d2dIconFamily = nullptr;
+    if (SUCCEEDED(writeFactory->GetSystemFontCollection(fonts.GetAddressOf())) && fonts) {
+        UINT32 idx = 0; BOOL exists = FALSE;
+        if (SUCCEEDED(fonts->FindFamilyName(L"Segoe Fluent Icons", &idx, &exists)) && exists)
+            d2dIconFamily = L"Segoe Fluent Icons";
+        else if (SUCCEEDED(fonts->FindFamilyName(L"Segoe MDL2 Assets", &idx, &exists)) && exists)
+            d2dIconFamily = L"Segoe MDL2 Assets";
+    }
+    if (d2dIconFamily && SUCCEEDED(writeFactory->CreateTextFormat(d2dIconFamily, nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 16.f, L"en-US", iconFormat.GetAddressOf()))) {
+        iconFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        iconFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        iconFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    }
+    return true;
 }
 static void RefreshLyricFormat() {
     lyricFormat.Reset();
     if(SUCCEEDED(writeFactory->CreateTextFormat(L"Segoe UI",nullptr,DWRITE_FONT_WEIGHT_NORMAL,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,
         static_cast<float>(lyricSize),L"zh-CN",lyricFormat.GetAddressOf()))){
-        lyricFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        lyricFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        lyricFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-        DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
-        ComPtr<IDWriteInlineObject> sign;
-        if(SUCCEEDED(writeFactory->CreateEllipsisTrimmingSign(lyricFormat.Get(),sign.GetAddressOf())))lyricFormat->SetTrimming(&trim,sign.Get());
+        SetupTextFormat(lyricFormat.Get(),DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 }
 static void RefreshVisuals(HWND hwnd) {
     nagi::visual::Refresh();
     if(reduceMotion)nagi::visual::palette.motion=false;
     nagi::visual::ApplyWindow(hwnd);
+    nativeRoundedCorners = nagi::visual::ApplyCornerPreference(hwnd);
     nagi::tray::RefreshTheme();nagi::settings_ui::Theme();
 }
 static void LoadArtwork() {
@@ -304,22 +388,23 @@ static int HitPart(HWND hwnd,int x,int y){
     if(dx<0||dy<0||dx>=width||dy>=height)return 0;
     if(MusicVisible()){
         if(!expanded)return 1;
-        if(dx>=width-44&&dy<52)return 2;
-        if(dy>=54&&dy<=90&&dx>=12&&dx<width-12&&width>24){
-            const float third=(width-24)/3;
-            const int i=std::clamp(static_cast<int>((dx-12)/third),0,2);
-            if(std::abs(dx-(12+(i+.5f)*third))>26)return 0;
+        if(dx>=width-44&&dy<56)return 2;
+        if(dy>=60&&dy<=98&&dx>=14&&dx<width-14&&width>28){
+            const float third=(width-28)/3;
+            const int i=std::clamp(static_cast<int>((dx-14)/third),0,2);
+            if(std::abs(dx-(14+(i+.5f)*third))>26)return 0;
             const bool valid[]={music.previous,music.toggle,music.skip};return valid[i]?3+i:0;
         }
-        if(dy>=90&&dy<=106&&dx>=12&&dx<=width-12&&music.timelineValid&&music.seek)return 6;
+        if(dy>=98&&dy<=116&&dx>=14&&dx<=width-14&&music.timelineValid&&music.seek)return 6;
         return 0;
     }
-    if(overlay==Overlay::volume && hasAudio && dx>=66&&dx<=width-56 && std::abs(dy-(audioName.empty()?height/2:14.f))<=12)return 7;
+    if(overlay==Overlay::volume && hasAudio && dx>=50.f&&dx<=width-10.f && std::abs(dy-41.f)<=13.f)return 7;
     if(HasOverlay()&&overlay!=Overlay::volume)return 8;
     return 0;
 }
 static void StopInteraction(HWND hwnd){
-    KillTimer(hwnd,interactionTimer);hoverPart=pressedPart=0;hoverStart=lyricStart=0;
+    KillTimer(hwnd,interactionTimer);KillTimer(hwnd,trackBannerTimer);
+    hoverPart=pressedPart=0;hoverStart=lyricStart=trackBannerUntil=0;
     hoverAmount=hoverFrom=hoverTo=0;trackingPointer=false;lyricBefore.clear();lyricCurrent.clear();
 }
 static void AnimateHover(HWND hwnd,int part){
@@ -332,14 +417,27 @@ static void AnimateHover(HWND hwnd,int part){
     if(!hoverStart&&!goal)hoverPart=0;
     InvalidateRect(hwnd,nullptr,FALSE);
 }
+static std::wstring CollapsedMusicLine(){
+    const std::wstring trackLine=music.title+(music.artist.empty()?L"":L" · "+music.artist);
+    if(!music.playing||music.lyric.empty())return trackLine;
+    if(trackBannerUntil && GetTickCount64()<trackBannerUntil)return L"♪ "+trackLine;
+    return music.lyric;
+}
 static void SyncLyric(HWND hwnd){
     if(!MusicVisible()||expanded||!IsWindowVisible(hwnd)){lyricStart=0;lyricBefore.clear();lyricCurrent.clear();return;}
-    const auto line=(!music.playing||music.lyric.empty())?music.title+(music.artist.empty()?L"":L" · "+music.artist):music.lyric;
+    const auto line=CollapsedMusicLine();
     if(line==lyricCurrent)return;
     lyricBefore=std::move(lyricCurrent);lyricCurrent=line;lyricStart=0;
     if(!lyricBefore.empty()&&nagi::visual::palette.motion){
         lyricStart=GetTickCount64();if(!SetTimer(hwnd,interactionTimer,15,nullptr))lyricStart=0;
     }
+}
+static std::wstring FormatTimeMs(long long ms){
+    const long long total=std::max(0LL,ms/1000LL);
+    const long long mins=total/60LL,secs=total%60LL;
+    wchar_t buf[24]{};
+    swprintf_s(buf,L"%lld:%02lld",mins,secs);
+    return buf;
 }
 static void Paint(HWND hwnd) {
     PAINTSTRUCT ps{}; BeginPaint(hwnd, &ps);
@@ -365,142 +463,190 @@ static void Paint(HWND hwnd) {
     if (target && brush) {
         const auto& theme=nagi::visual::palette;
         const auto bg=Color(theme.bg),fg=Color(theme.fg),accent=Color(theme.accent),track=Color(theme.track),mutedColor=Color(theme.muted),edge=Color(theme.border);
+        const auto accentTint=theme.contrast?Color(theme.tile):Color(theme.accent,theme.light?.14f:.18f);
+        const auto mutedTint=theme.contrast?Color(theme.tile):Color(theme.fg,.08f);
+        const auto warnColor=theme.contrast?fg:D2D1::ColorF(0.91f,0.36f,0.29f);
+        const auto warnTint=theme.contrast?Color(theme.tile):D2D1::ColorF(0.91f,0.36f,0.29f,.16f);
         using G=nagi::visual::Glyph;
         const auto s = target->GetSize();
         if (MusicVisible() && expanded) LoadArtwork();
         target->BeginDraw();
         if(acrylicActive){auto tint=bg;tint.a=.45f;target->Clear(tint);}else target->Clear(bg);
+        const float cornerRadius=nativeRoundedCorners?8.f:9.f;
         brush->SetColor(edge);
-        if(s.width>2 && s.height>2)target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(.5f,.5f,s.width-.5f,s.height-.5f),11,11),brush.Get());
-        brush->SetColor(fg);
-        textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        if((overlay==Overlay::notification)) {
-            textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            brush->SetColor(accent);
-            Icon(G::bell,13,7,18,accent);
-            const auto& app=notificationItem.app;
-            target->DrawText(app.c_str(),static_cast<UINT32>(app.size()),textFormat.Get(),D2D1::RectF(36,5,s.width-14,27),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            brush->SetColor(fg);
+        if(s.width>2 && s.height>2)target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(.5f,.5f,s.width-.5f,s.height-.5f),cornerRadius,cornerRadius),brush.Get());
+        auto drawFmt = [&](IDWriteTextFormat* fmt,const std::wstring& text,float left,float top,float right,float bottom,D2D1_COLOR_F color,DWRITE_TEXT_ALIGNMENT align=DWRITE_TEXT_ALIGNMENT_LEADING) {
+            if (!fmt || right<=left || bottom<=top) return;
+            fmt->SetTextAlignment(align);
+            brush->SetColor(color);
+            target->DrawText(text.c_str(),static_cast<UINT32>(text.size()),fmt,
+                D2D1::RectF(left,top,right,bottom),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        };
+        if(overlay==Overlay::notification) {
+            DrawIconBadge(G::bell,12,14,34,accentTint,accent);
+            DrawPillBadge(nagi::i18n::T(L"通知"),s.width-12,21.f,accentTint,accent);
+            drawFmt(captionFormat.Get(),notificationItem.app,56,10,s.width-76,30,accent);
             const auto title=notificationItem.title.empty()?std::wstring(nagi::i18n::T(L"收到新通知")):notificationItem.title;
-            target->DrawText(title.c_str(),static_cast<UINT32>(title.size()),textFormat.Get(),D2D1::RectF(14,27,s.width-14,52),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            drawFmt(titleFormat.Get(),title,56,30,s.width-14,54,fg);
             const auto body=notificationItem.body.empty()?std::wstring(nagi::i18n::T(L"点击关闭 · 系统通知仍会保留")):notificationItem.body;
-            target->DrawText(body.c_str(),static_cast<UINT32>(body.size()),textFormat.Get(),D2D1::RectF(14,52,s.width-14,78),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        } else if((overlay==Overlay::activity || overlay==Overlay::notification)) {
-            textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            target->DrawText(activityText.c_str(),static_cast<UINT32>(activityText.size()),textFormat.Get(),
-                D2D1::RectF(10,0,s.width-10,s.height),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        } else if ((overlay==Overlay::brightness)) {
-            wchar_t label[32]{};
-            swprintf_s(label,nagi::i18n::T(L"亮度 · %u%%"),static_cast<unsigned>(brightness));
-            Icon(G::sun,14,7,20,accent);brush->SetColor(fg);
-            target->DrawText(label,static_cast<UINT32>(wcslen(label)),textFormat.Get(),D2D1::RectF(38,0,s.width-12,s.height-9),brush.Get());
+            drawFmt(textFormat.Get(),body,56,54,s.width-14,78,mutedColor);
+        } else if(overlay==Overlay::activity) {
+            const bool lowBar=activityCard.progress>=0 && activityCard.progress<=20;
+            const auto iconTint=lowBar?warnTint:(activityCard.accentBadge||activityCard.progress>=0?accentTint:mutedTint);
+            const auto iconColor=lowBar?warnColor:(activityCard.accentBadge||activityCard.progress>=0?accent:fg);
+            DrawIconBadge(activityCard.glyph,12,12,34,iconTint,iconColor);
+            const bool hasBadge=!activityCard.badge.empty();
+            if(hasBadge){
+                const auto badgeBg=lowBar?warnTint:(activityCard.accentBadge?accentTint:mutedTint);
+                const auto badgeFg=lowBar?warnColor:(activityCard.accentBadge?accent:mutedColor);
+                DrawPillBadge(activityCard.badge,s.width-12,activityCard.progress>=0?21.f:29.f,badgeBg,badgeFg);
+            }
+            const float textRight=hasBadge?std::max(100.f,s.width-96.f):(s.width-14.f);
+            if(activityCard.progress>=0){
+                drawFmt(titleFormat.Get(),activityCard.title,56,8,textRight,28,fg);
+                if(!activityCard.subtitle.empty())drawFmt(textFormat.Get(),activityCard.subtitle,56,27,textRight,43,mutedColor);
+                const float left=56.f,right=s.width-14.f,y=49.f;
+                brush->SetColor(track);
+                target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left,y-1.5f,right,y+1.5f),1.5f,1.5f),brush.Get());
+                if(activityCard.progress>0 && right>left){
+                    brush->SetColor(lowBar?warnColor:accent);
+                    target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left,y-1.5f,left+(right-left)*std::min(100,activityCard.progress)/100.f,y+1.5f),1.5f,1.5f),brush.Get());
+                }
+            }else{
+                drawFmt(titleFormat.Get(),activityCard.title,56,10,textRight,30,fg);
+                if(!activityCard.subtitle.empty())drawFmt(textFormat.Get(),activityCard.subtitle,56,30,textRight,48,mutedColor);
+            }
+        } else if (overlay==Overlay::brightness) {
+            DrawIconBadge(G::sun,12,12,34,accentTint,accent);
+            DrawPillBadge(std::to_wstring(static_cast<unsigned>(brightness))+L"%",s.width-12,21.f,accentTint,accent);
+            drawFmt(titleFormat.Get(),nagi::i18n::T(L"屏幕亮度"),56,10,s.width-80,31,fg);
+            const float left=56.f,right=s.width-14.f,y=42.f;
             brush->SetColor(track);
-            target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(16,s.height-12,s.width-16,s.height-9),1.5f,1.5f),brush.Get());
+            target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left,y-2.f,right,y+2.f),2.f,2.f),brush.Get());
             brush->SetColor(accent);
-            if (brightness>0) target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(16,s.height-12,16+(s.width-32)*brightness/100.f,s.height-9),1.5f,1.5f),brush.Get());
-        } else if ((overlay==Overlay::power)) {
-            wchar_t title[40]{};
+            if (brightness>0 && right>left) target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left,y-2.f,left+(right-left)*brightness/100.f,y+2.f),2.f,2.f),brush.Get());
+        } else if (overlay==Overlay::power) {
             const bool battery=(powerStatus.BatteryFlag & 128)==0 && powerStatus.BatteryFlag!=255;
             const bool percent=battery && powerStatus.BatteryLifePercent<=100;
-            const wchar_t* label=powerStatus.ACLineStatus==1?nagi::i18n::T(L"已连接电源"):powerStatus.ACLineStatus==0?nagi::i18n::T(L"电池供电"):nagi::i18n::T(L"电源状态");
-            if (percent) swprintf_s(title,L"%s · %u%%",label,static_cast<unsigned>(powerStatus.BatteryLifePercent));
-            else swprintf_s(title,L"%s",label);
-            Icon(G::battery,14,(s.height-22)/2,22,accent);brush->SetColor(fg);
-            target->DrawText(title,static_cast<UINT32>(wcslen(title)),textFormat.Get(),D2D1::RectF(40,0,s.width-10,s.height),brush.Get());
+            const bool ac=powerStatus.ACLineStatus==1;
+            const bool low=battery && !ac && percent && powerStatus.BatteryLifePercent<=20;
+            const wchar_t* title=ac?nagi::i18n::T(L"已连接电源"):powerStatus.ACLineStatus==0?nagi::i18n::T(L"电池供电"):nagi::i18n::T(L"电源状态");
+            const wchar_t* subtitle=ac?(percent&&powerStatus.BatteryLifePercent==100?nagi::i18n::T(L"电量已充满"):nagi::i18n::T(L"正在充电或外接供电")):(low?nagi::i18n::T(L"电量偏低，建议连接电源"):nagi::i18n::T(L"正在使用电池供电"));
+            DrawIconBadge(G::battery,12,12,34,low?warnTint:accentTint,low?warnColor:accent);
+            if(percent){
+                DrawPillBadge(std::to_wstring(static_cast<unsigned>(powerStatus.BatteryLifePercent))+L"%",s.width-12,21.f,low?warnTint:accentTint,low?warnColor:accent);
+                drawFmt(titleFormat.Get(),title,56,8,s.width-80,28,fg);
+                drawFmt(textFormat.Get(),subtitle,56,27,s.width-80,43,mutedColor);
+                const float left=56.f,right=s.width-14.f,y=49.f;
+                brush->SetColor(track);
+                target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left,y-1.5f,right,y+1.5f),1.5f,1.5f),brush.Get());
+                if(powerStatus.BatteryLifePercent>0 && right>left){
+                    brush->SetColor(low?warnColor:accent);
+                    target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left,y-1.5f,left+(right-left)*powerStatus.BatteryLifePercent/100.f,y+1.5f),1.5f,1.5f),brush.Get());
+                }
+            }else{
+                drawFmt(titleFormat.Get(),title,56,10,s.width-14,30,fg);
+                drawFmt(textFormat.Get(),subtitle,56,30,s.width-14,48,mutedColor);
+            }
         } else if (MusicVisible()) {
-            auto draw = [&](const std::wstring& text, float left, float top, float right, float bottom, D2D1_COLOR_F color) {
-                if (right<=left || bottom<=top) return;
-                brush->SetColor(color);
-                textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                target->DrawText(text.c_str(),static_cast<UINT32>(text.size()),textFormat.Get(),
-                    D2D1::RectF(left,top,right,bottom),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            };
             if (!expanded) {
                 if(hoverPart==1&&hoverAmount>0){
                     auto color=fg;color.a=(pressedPart==1?.12f:.055f)*hoverAmount;
-                    brush->SetColor(color);target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(3,3,s.width-3,s.height-3),9,9),brush.Get());
+                    brush->SetColor(color);target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(4,4,s.width-4,s.height-4),7,7),brush.Get());
                 }
-                const auto line=(!music.playing || music.lyric.empty()) ? music.title+(music.artist.empty()?L"":L" · "+music.artist) : music.lyric;
-                Icon(music.playing?G::music:G::pause,10,(s.height-20)/2,20,accent);
+                const auto line=CollapsedMusicLine();
+                DrawIconBadge(music.playing?G::music:G::pause,8,8,26,accentTint,accent);
                 if(lyricFormat){
                     float t=lyricStart?nagi::controls::Ease(static_cast<float>(GetTickCount64()-lyricStart)/160.f):1.f;
                     if(t<1.f&&!lyricBefore.empty()){
                         auto old=fg;old.a=1.f-t;brush->SetColor(old);
-                        target->DrawText(lyricBefore.c_str(),static_cast<UINT32>(lyricBefore.size()),lyricFormat.Get(),D2D1::RectF(38,-3*t,s.width-30,s.height-3*t),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        target->DrawText(lyricBefore.c_str(),static_cast<UINT32>(lyricBefore.size()),lyricFormat.Get(),D2D1::RectF(42,-3*t,s.width-34,s.height-3*t),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     }
                     auto ink=fg;ink.a=t;brush->SetColor(ink);
-                    target->DrawText(line.c_str(),static_cast<UINT32>(line.size()),lyricFormat.Get(),D2D1::RectF(38,3*(1-t),s.width-30,s.height+3*(1-t)),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                }else draw(line,38,0,s.width-30,s.height,fg);
-                Icon(G::down,s.width-26,(s.height-18)/2,18,mutedColor);
+                    target->DrawText(line.c_str(),static_cast<UINT32>(line.size()),lyricFormat.Get(),D2D1::RectF(42,3*(1-t),s.width-34,s.height+3*(1-t)),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }else drawFmt(textFormat.Get(),line,42,0,s.width-34,s.height,fg,DWRITE_TEXT_ALIGNMENT_CENTER);
+                Icon(G::down,s.width-26,(s.height-16)/2,16,mutedColor);
             } else {
-                textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                 if (artworkBitmap) {
                     const auto a=artworkBitmap->GetSize();
-                    const float scale=40.f/std::max(a.width,a.height);
-                    const float w=a.width*scale,h=a.height*scale;
-                    target->DrawBitmap(artworkBitmap.Get(),D2D1::RectF(12+(40-w)/2,9+(40-h)/2,12+(40+w)/2,9+(40+h)/2));
+                    if (a.width>0 && a.height>0) {
+                        brush->SetColor(track);
+                        target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(14,12,58,56),7.f,7.f),brush.Get());
+                        ComPtr<ID2D1BitmapBrush> artBrush;
+                        D2D1_BITMAP_BRUSH_PROPERTIES bbp{D2D1_EXTEND_MODE_CLAMP,D2D1_EXTEND_MODE_CLAMP,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR};
+                        if (SUCCEEDED(target->CreateBitmapBrush(artworkBitmap.Get(),&bbp,nullptr,artBrush.GetAddressOf())) && artBrush) {
+                            const float scale=std::max(44.f/a.width,44.f/a.height);
+                            const float ox=14.f+(44.f-a.width*scale)*0.5f;
+                            const float oy=12.f+(44.f-a.height*scale)*0.5f;
+                            artBrush->SetTransform(D2D1::Matrix3x2F::Scale(scale,scale)*D2D1::Matrix3x2F::Translation(ox,oy));
+                            target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(14,12,58,56),7.f,7.f),artBrush.Get());
+                        } else {
+                            const float scale=44.f/std::max(a.width,a.height);
+                            const float w=a.width*scale,h=a.height*scale;
+                            target->DrawBitmap(artworkBitmap.Get(),D2D1::RectF(14+(44-w)/2,12+(44-h)/2,14+(44+w)/2,12+(44+h)/2));
+                        }
+                        brush->SetColor(edge);
+                        target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(14.5f,12.5f,57.5f,55.5f),7.f,7.f),brush.Get());
+                    }
                 } else {
-                    brush->SetColor(track);
-                    target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(12,9,52,49),5,5),brush.Get());
+                    DrawIconBadge(G::music,14,12,44,accentTint,accent);
                 }
-                draw(music.title,62,7,s.width-38,32,fg);
-                draw(music.artist.empty()?PlayerLabel(music.app):music.artist,62,32,s.width-14,51,mutedColor);
-                textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                Icon(G::up,s.width-32,11,20,mutedColor);
-                const float third=(s.width-24)/3;
+                drawFmt(titleFormat.Get(),music.title,68,12,s.width-44,35,fg);
+                drawFmt(textFormat.Get(),music.artist.empty()?PlayerLabel(music.app):music.artist,68,35,s.width-44,54,mutedColor);
+                if(hoverPart==2&&hoverAmount>0){
+                    auto c=fg;c.a=(pressedPart==2?.14f:.07f)*hoverAmount;
+                    brush->SetColor(c);target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(s.width-38,12,s.width-12,38),6.f,6.f),brush.Get());
+                }
+                Icon(G::up,s.width-33,17,16,mutedColor);
+                const float third=(s.width-28)/3;
                 const G glyphs[]={G::previous,music.playing?G::pause:G::play,G::next};
                 const bool enabled[]={music.previous,music.toggle,music.skip};
                 for (int i=0;i<3;++i) {
-                    const float x=12+i*third, center=x+third/2;
+                    const float x=14+i*third, center=x+third/2;
                     const bool hovered=hoverPart==3+i, pressed=pressedPart==3+i;
                     const float inset=pressed&&theme.motion?1.5f:0;
                     const auto base=i==1?theme.accent:theme.tile;
                     auto fill=Color(nagi::controls::Mix(base,theme.fg,pressed?.16f:hovered?.10f*hoverAmount:0.f));
-                    if(i!=1&&!hovered&&!pressed)fill.a=.48f;
+                    if(i!=1&&!hovered&&!pressed)fill.a=.65f;
                     if(!enabled[i])fill.a=.35f;
                     brush->SetColor(fill);
-                    target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(center-22+inset,58+inset,center+22-inset,88-inset),7,7),brush.Get());
+                    target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(center-24+inset,64+inset,center+24-inset,94-inset),7,7),brush.Get());
                     const auto ink=i==1&&enabled[i]?Color(nagi::visual::Luminance(theme.accent)>.42?RGB(24,24,24):RGB(255,255,255)):enabled[i]?fg:mutedColor;
-                    Icon(glyphs[i],center-10+inset*.5f,63+inset*.5f,20-inset,ink);
+                    Icon(glyphs[i],center-9+inset*.5f,70+inset*.5f,18-inset,ink);
                 }
                 brush->SetColor(track);
-                target->DrawLine(D2D1::Point2F(12,98),D2D1::Point2F(s.width-12,98),brush.Get(),3.f);
-                if (music.timelineValid) {
-                    const float ratio=draggingSeek?seekFraction:static_cast<float>(music.PositionMs())/static_cast<float>(music.durationMs);
+                target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(14,104.5f,s.width-14,107.5f),1.5f,1.5f),brush.Get());
+                if (music.timelineValid && music.durationMs>0) {
+                    const long long posMs=draggingSeek?static_cast<long long>(music.durationMs*seekFraction):music.PositionMs();
+                    const float ratio=draggingSeek?seekFraction:std::clamp(static_cast<float>(posMs)/static_cast<float>(music.durationMs),0.f,1.f);
                     brush->SetColor(accent);
-                    target->DrawLine(D2D1::Point2F(12,98),D2D1::Point2F(12+(s.width-24)*ratio,98),brush.Get(),3.f);
-                    if(music.seek){const float radius=draggingSeek?5.5f:3.5f+(hoverPart==6?1.5f*hoverAmount:0.f);target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(12+(s.width-24)*ratio,98),radius,radius),brush.Get());}
+                    if(ratio>0)target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(14,104.5f,14+(s.width-28)*ratio,107.5f),1.5f,1.5f),brush.Get());
+                    if(music.seek){const float radius=draggingSeek?5.5f:3.5f+(hoverPart==6?1.5f*hoverAmount:0.f);target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(14+(s.width-28)*ratio,106.f),radius,radius),brush.Get());}
+                    drawFmt(captionFormat.Get(),FormatTimeMs(posMs),14,112,s.width*0.5f,129,mutedColor,DWRITE_TEXT_ALIGNMENT_LEADING);
+                    drawFmt(captionFormat.Get(),FormatTimeMs(music.durationMs),s.width*0.5f,112,s.width-14,129,mutedColor,DWRITE_TEXT_ALIGNMENT_TRAILING);
                 }
-                textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                draw(nagi::i18n::T(L"接下来播放"),14,101,s.width-14,123,accent);
-                if (music.next.empty()) draw(nagi::i18n::T(L"当前播放器未提供待播队列"),14,125,s.width-14,151,fg);
+                drawFmt(captionFormat.Get(),nagi::i18n::T(L"接下来播放"),14,134,s.width-14,152,accent);
+                if (music.next.empty()) drawFmt(textFormat.Get(),nagi::i18n::T(L"当前播放器未提供待播队列"),14,154,s.width-14,176,mutedColor);
                 else for (size_t i=0;i<music.next.size();++i)
-                    draw(std::to_wstring(i+1)+L"  "+music.next[i],14,125+i*24.f,s.width-14,149+i*24.f,fg);
+                    drawFmt(textFormat.Get(),std::to_wstring(i+1)+L"  "+music.next[i],14,154+static_cast<float>(i)*20.f,s.width-14,174+static_cast<float>(i)*20.f,fg);
             }
-        } else if (hasAudio && s.width >= 130) {
-            wchar_t label[24]{};
-            swprintf_s(label, muted ? nagi::i18n::T(L"已静音") : L"%d%%", static_cast<int>(volume * 100 + .5f));
-            Icon(muted?G::mute:G::volume,20,audioName.empty()?(s.height-22)/2:4,22,fg);
-            if(!audioName.empty()) {
-                textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                target->DrawText(audioName.c_str(),static_cast<UINT32>(audioName.size()),textFormat.Get(),D2D1::RectF(8,28,s.width-8,s.height),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            }
-            target->DrawText(label, static_cast<UINT32>(wcslen(label)), textFormat.Get(),
-                D2D1::RectF(s.width-58, 0, s.width-6, audioName.empty()?s.height:28.f), brush.Get());
-            const float left = 76, right = s.width - 66, y = audioName.empty()?s.height/2:14.f;
+        } else if (hasAudio && s.width >= 180) {
+            const int pct=static_cast<int>(volume * 100 + .5f);
+            DrawIconBadge(muted?G::mute:G::volume,12,12,34,muted?mutedTint:accentTint,muted?mutedColor:accent);
+            const std::wstring badgeText=muted?std::wstring(nagi::i18n::T(L"已静音")):(std::to_wstring(pct)+L"%");
+            DrawPillBadge(badgeText,s.width-12,21.f,muted?mutedTint:accentTint,muted?mutedColor:accent);
+            drawFmt(titleFormat.Get(),audioName.empty()?std::wstring(nagi::i18n::T(L"系统音量")):audioName,56,9,s.width-86,30,fg);
+            const float left = 56.f, right = s.width - 16.f, y = 41.f;
             brush->SetColor(track);
             target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left,y-2,right,y+2),2,2),brush.Get());
             const float amount = muted ? 0.f : volume;
             brush->SetColor(accent);
-            if (amount > 0) target->FillRoundedRectangle(D2D1::RoundedRect(
+            if (amount > 0 && right > left) target->FillRoundedRectangle(D2D1::RoundedRect(
                 D2D1::RectF(left,y-2,left+(right-left)*amount,y+2),2,2),brush.Get());
-            const float radius=draggingVolume?6.f:4.f+(hoverPart==7?1.5f*hoverAmount:0.f);
+            const float radius=draggingVolume?6.f:4.5f+(hoverPart==7?1.5f*hoverAmount:0.f);
             target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(left+(right-left)*amount,y),radius,radius),brush.Get());
         } else {
-            const wchar_t* label = L"Nagi";
-            target->DrawText(label, 4, textFormat.Get(), D2D1::RectF(0,0,s.width,s.height),brush.Get());
+            drawFmt(titleFormat.Get(),L"Nagi",0,0,s.width,s.height,fg,DWRITE_TEXT_ALIGNMENT_CENTER);
         }
         if (FAILED(target->EndDraw())) { ResetTarget(); InvalidateRect(hwnd,nullptr,FALSE); }
     }
@@ -602,11 +748,27 @@ static void ObserveBrightness(HWND hwnd, LPARAM param) {
     SetOverlay(Overlay::brightness);
     PresentOverlay(hwnd,2200);
 }
-static void ShowActivity(HWND hwnd,const std::wstring& text) {
+static void ShowActivity(HWND hwnd,ActivityCard card,UINT duration=2200) {
     if(paused || sessionLocked || !trayReady || (overlay==Overlay::volume) || (overlay==Overlay::power) || (overlay==Overlay::brightness))return;
     if((overlay==Overlay::notification))return;
-    activityText=text;SetOverlay(Overlay::activity);
-    PresentOverlay(hwnd,1900);
+    activityCard=std::move(card);SetOverlay(Overlay::activity);
+    PresentOverlay(hwnd,duration);
+}
+static void ShowBluetoothEvent(HWND hwnd,const nagi::BluetoothProvider::Event& ev) {
+    std::wstring subtitle;
+    if(ev.lowBattery)subtitle=nagi::i18n::T(L"无线设备电量低，请及时充电");
+    else subtitle=ev.connected?nagi::i18n::T(L"无线设备已连接"):nagi::i18n::T(L"无线设备已断开");
+    std::wstring badge;
+    if(ev.battery)badge=std::to_wstring(*ev.battery)+L"%";
+    else badge=ev.connected?nagi::i18n::T(L"已连接"):nagi::i18n::T(L"已断开");
+    ShowActivity(hwnd,{
+        ev.glyph,
+        ev.name,
+        subtitle,
+        badge,
+        ev.connected && !ev.lowBattery,
+        ev.battery?static_cast<int>(*ev.battery):-1
+    },ev.lowBattery?3000:2200);
 }
 static void ShowNotification(HWND hwnd,nagi::NotificationProvider::Item item) {
     if(paused||sessionLocked||!trayReady||(overlay==Overlay::volume)||(overlay==Overlay::power)||(overlay==Overlay::brightness))return;
@@ -622,6 +784,15 @@ static bool ConfigureLockHints(HWND hwnd,bool enabled) {
     if(!RegisterRawInputDevices(&device,1,sizeof(device)))return false;
     rawRegistered=enabled;return true;
 }
+static bool ReadLockToggleState(USHORT vkey) {
+    const HWND fg=GetForegroundWindow();
+    const DWORD fgTid=fg?GetWindowThreadProcessId(fg,nullptr):0;
+    const DWORD curTid=GetCurrentThreadId();
+    const bool attached=fgTid && fgTid!=curTid && AttachThreadInput(curTid,fgTid,TRUE);
+    const bool isOn=(GetKeyState(vkey)&1)!=0;
+    if(attached)AttachThreadInput(curTid,fgTid,FALSE);
+    return isOn;
+}
 static void OnRawInput(HWND hwnd,HRAWINPUT handle) {
     if(!rawRegistered || !lockHints || paused)return;
     RAWINPUT input{};UINT bytes=sizeof(input);
@@ -629,10 +800,23 @@ static void OnRawInput(HWND hwnd,HRAWINPUT handle) {
     if(read==static_cast<UINT>(-1) || read<offsetof(RAWINPUT,data)+sizeof(RAWKEYBOARD) ||
        input.header.dwType!=RIM_TYPEKEYBOARD || !(input.data.keyboard.Flags&RI_KEY_BREAK))return;
     // Only show key-release events for three lock keys; never retain or transmit input.
-    switch(input.data.keyboard.VKey) {
-    case VK_CAPITAL: ShowActivity(hwnd,nagi::i18n::T(L"Caps Lock · 已按下"));break;
-    case VK_NUMLOCK: ShowActivity(hwnd,nagi::i18n::T(L"Num Lock · 已按下"));break;
-    case VK_SCROLL: ShowActivity(hwnd,nagi::i18n::T(L"Scroll Lock · 已按下"));break;
+    const USHORT vk=input.data.keyboard.VKey;
+    const wchar_t* title=nullptr;
+    switch(vk) {
+    case VK_CAPITAL: title=nagi::i18n::T(L"Caps Lock · 大写锁定");break;
+    case VK_NUMLOCK: title=nagi::i18n::T(L"Num Lock · 数字锁定");break;
+    case VK_SCROLL: title=nagi::i18n::T(L"Scroll Lock · 滚动锁定");break;
+    }
+    if(title){
+        const bool isOn=ReadLockToggleState(vk);
+        ShowActivity(hwnd,{
+            nagi::visual::Glyph::lock,
+            title,
+            nagi::i18n::T(L"键盘锁定状态"),
+            nagi::i18n::T(isOn?L"已开启":L"已关闭"),
+            isOn,
+            -1
+        },1800);
     }
 }
 static bool ConfigureUsbHints(HWND hwnd,bool enabled) {
@@ -813,25 +997,40 @@ static void ShowDiagnostics(HWND hwnd) {
     report+=nagi::i18n::T(L"\n锁定键事件已注册：");report+=yes(rawRegistered);
     report+=nagi::i18n::T(L"\nUSB 事件已注册：");report+=yes(usbNotify!=nullptr);
     report+=nagi::i18n::T(L"\n蓝牙监听可用：");report+=yes(bluetooth.Active());
+    report+=nagi::i18n::T(L"\n已连接无线设备：");report+=std::to_wstring(bluetooth.ConnectedDevices().size());
     report+=nagi::i18n::T(L"\n应用包身份可用：");report+=yes(nagi::NotificationProvider::HasIdentity());
     report+=nagi::i18n::T(L"\n通知监听已启用：");report+=yes(notifications.Active());
     report+=nagi::i18n::T(L"\n会话隐私事件已注册：");report+=yes(sessionEvents);
     report+=nagi::i18n::T(L"\n\n仅显示本地状态，不记录历史，不上传数据。");
     MessageBoxW(hwnd,report.c_str(),nagi::i18n::T(L"Nagi · 诊断"),MB_OK|MB_ICONINFORMATION);
 }
-static void UpdateTrayPanel() {
-    if (!nagi::tray::panel || !IsWindowVisible(nagi::tray::panel)) return;
+static nagi::tray::State BuildTrayState() {
     HIGHCONTRASTW hc{sizeof(hc)};
     const bool contrast=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0) && (hc.dwFlags&HCF_HIGHCONTRASTON);
-    nagi::tray::SetState({LightTheme(),contrast,showMusicEnabled,showAudioEnabled,showPowerEnabled,showBrightnessEnabled,avoidFullscreen,ZTEnabled(),
-        music.title.empty()?L"":music.title+(music.artist.empty()?L"":L" · "+music.artist),paused,startupEnabled});
+    auto devs=bluetooth.ConnectedDevices();
+    std::wstring summary;
+    nagi::visual::Glyph devGlyph=nagi::visual::Glyph::bluetooth;
+    if(!devs.empty()){
+        devGlyph=devs.front().glyph;
+        for(size_t i=0;i<devs.size()&&i<2;++i){
+            if(i>0)summary+=L"  ·  ";
+            summary+=devs[i].name;
+            if(devs[i].battery)summary+=L" "+std::to_wstring(*devs[i].battery)+L"%";
+        }
+        if(devs.size()>2)summary+=L" +"+std::to_wstring(devs.size()-2);
+    }
+    return {LightTheme(),contrast,showMusicEnabled,showAudioEnabled,showPowerEnabled,showBrightnessEnabled,avoidFullscreen,ZTEnabled(),
+        music.title.empty()?L"":music.title+(music.artist.empty()?L"":L" · "+music.artist),paused,startupEnabled,
+        summary,static_cast<int>(devs.size()),devGlyph};
+}
+static void UpdateTrayPanel() {
+    if (!nagi::tray::panel || !IsWindowVisible(nagi::tray::panel)) return;
+    nagi::tray::SetState(BuildTrayState());
 }
 static void OpenTrayPanel(HWND hwnd) {
     startupEnabled=nagi::background::StartupEnabled();
-    HIGHCONTRASTW hc{sizeof(hc)};
-    const bool contrast=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0) && (hc.dwFlags&HCF_HIGHCONTRASTON);
-    nagi::tray::SetState({LightTheme(),contrast,showMusicEnabled,showAudioEnabled,showPowerEnabled,showBrightnessEnabled,avoidFullscreen,ZTEnabled(),
-        music.title.empty()?L"":music.title+(music.artist.empty()?L"":L" · "+music.artist),paused,startupEnabled});
+    if(bluetoothHints)bluetooth.Refresh();
+    nagi::tray::SetState(BuildTrayState());
     nagi::tray::Open(hwnd);
 }
 static void UpdateSettings(bool force=false) {
@@ -845,9 +1044,9 @@ static void UpdateSettings(bool force=false) {
         {toggle(musicSettingId,nagi::i18n::T(L"音乐与歌词"),showMusicEnabled,nagi::i18n::T(L"显示当前音乐及可用歌词")),toggle(ztBridgeId,nagi::i18n::T(L"哲听联动"),ZTEnabled(),nagi::i18n::T(L"需要哲听发布端支持")),{autoPlayerId,nagi::i18n::T(L"自动选择播放器"),nagi::i18n::T(L"优先已联动的哲听")},{lyricsId,nagi::i18n::T(L"打开歌词目录"),nagi::i18n::T(L"本地 LRC 回退")}},
         {toggle(fullscreenId,nagi::i18n::T(L"全屏避让"),avoidFullscreen,nagi::i18n::T(L"全屏应用出现时隐藏浮窗")),toggle(bottomSettingId,nagi::i18n::T(L"底部显示"),bottomAnchor,nagi::i18n::T(L"关闭时使用工作区顶部")),toggle(primarySettingId,nagi::i18n::T(L"固定主显示器"),primaryMonitor,nagi::i18n::T(L"关闭时使用当前浮窗或鼠标所在屏幕"))},
         {{widthId,nagi::i18n::T(L"音乐岛宽度 · ")+std::to_wstring(islandWidth)+L" DIP",nagi::i18n::T(L"点击切换宽度预设")},{marginId,nagi::i18n::T(L"边缘间距 · ")+std::to_wstring(islandMargin)+L" DIP",nagi::i18n::T(L"点击切换间距预设")},{fontId,nagi::i18n::T(L"歌词字号 · ")+std::to_wstring(lyricSize)+L" DIP",nagi::i18n::T(L"点击切换字号预设")},toggle(motionId,nagi::i18n::T(L"减少动画"),reduceMotion,nagi::i18n::T(L"额外关闭 Nagi 动画，仍遵循系统辅助功能")),toggle(acrylicId,nagi::i18n::T(L"实验性 Acrylic"),acrylicEnabled,nagi::i18n::T(L"仅临时浮窗，依赖 Windows 11 与透明效果设置"))},
-        {toggle(audioSettingId,nagi::i18n::T(L"自动音量提示"),showAudioEnabled,nagi::i18n::T(L"关闭后保留 Windows 原生行为")),toggle(powerSettingId,nagi::i18n::T(L"电源提示"),showPowerEnabled,nagi::i18n::T(L"电源与低电量变化")),toggle(brightnessSettingId,nagi::i18n::T(L"亮度提示"),showBrightnessEnabled,nagi::i18n::T(L"依赖系统亮度事件")),toggle(lockId,nagi::i18n::T(L"锁定键提示"),lockHints,nagi::i18n::T(L"实验性按键事件")),toggle(usbId,nagi::i18n::T(L"USB 插拔提示"),usbHints,nagi::i18n::T(L"仅显示连接状态")),{outputsId,nagi::i18n::T(L"查看音频输出设备"),nagi::i18n::T(L"在 Windows 设置中切换设备")},toggle(bluetoothHintsId,nagi::i18n::T(L"蓝牙连接提示"),bluetoothHints,nagi::i18n::T(L"仅监听配对设备的已知连接状态"))},
+        {toggle(audioSettingId,nagi::i18n::T(L"自动音量提示"),showAudioEnabled,nagi::i18n::T(L"关闭后保留 Windows 原生行为")),toggle(powerSettingId,nagi::i18n::T(L"电源提示"),showPowerEnabled,nagi::i18n::T(L"电源与低电量变化")),toggle(brightnessSettingId,nagi::i18n::T(L"亮度提示"),showBrightnessEnabled,nagi::i18n::T(L"依赖系统亮度事件")),toggle(lockId,nagi::i18n::T(L"锁定键提示"),lockHints,nagi::i18n::T(L"显示 Caps/Num/Scroll Lock 开启状态")),toggle(usbId,nagi::i18n::T(L"USB 插拔提示"),usbHints,nagi::i18n::T(L"仅显示连接状态")),{outputsId,nagi::i18n::T(L"查看音频输出设备"),nagi::i18n::T(L"在 Windows 设置中切换设备")},toggle(bluetoothHintsId,nagi::i18n::T(L"蓝牙与无线设备提示"),bluetoothHints,nagi::i18n::T(L"监听已配对蓝牙及无线外设连接与电量"))},
         {toggle(notificationId,nagi::i18n::T(L"通知镜像"),notifications.Active(),nagi::i18n::T(L"需要包身份与 Windows 授权")),toggle(previewId,nagi::i18n::T(L"通知正文"),notificationPreview&&sessionEvents,nagi::i18n::T(L"可能包含敏感内容，默认关闭")),{notificationDemoId,nagi::i18n::T(L"预览通知样式"),nagi::i18n::T(L"仅显示示例消息")},{notificationSettingsId,nagi::i18n::T(L"Windows 通知设置"),nagi::i18n::T(L"管理系统通知权限")},{excludeAppId,nagi::i18n::T(L"屏蔽最近通知应用"),nagi::i18n::T(L"仅影响 Nagi，不删除系统通知"),!lastNotificationAppId.empty()},{clearFilterId,nagi::i18n::T(L"清除应用过滤"),excludedNotificationApp.empty()?nagi::i18n::T(L"未设置"):excludedNotificationApp,!excludedNotificationApp.empty()}},
-        {{diagnosticsId,nagi::i18n::T(L"运行诊断"),nagi::i18n::T(L"仅显示本地运行状态")},{displaySettingsId,nagi::i18n::T(L"Windows 显示设置"),nagi::i18n::T(L"管理显示器与内屏亮度")},{bluetoothSettingsId,nagi::i18n::T(L"Windows 蓝牙设置"),nagi::i18n::T(L"管理蓝牙设备")},{bluetoothListId,nagi::i18n::T(L"查看蓝牙连接"),nagi::i18n::T(L"已连接的配对设备")},{internalUpId,nagi::i18n::T(L"内屏亮度 +10%"),nagi::i18n::T(L"仅单一活动 WMI 屏幕")},{internalDownId,nagi::i18n::T(L"内屏亮度 -10%"),nagi::i18n::T(L"仅单一活动 WMI 屏幕")},{0,nagi::i18n::T(L"Nagi · 凪  v0.17.0"),nagi::i18n::T(L"安静存在，恰时响应。"),false}}
+        {{diagnosticsId,nagi::i18n::T(L"运行诊断"),nagi::i18n::T(L"仅显示本地运行状态")},{displaySettingsId,nagi::i18n::T(L"Windows 显示设置"),nagi::i18n::T(L"管理显示器与内屏亮度")},{bluetoothSettingsId,nagi::i18n::T(L"Windows 蓝牙设置"),nagi::i18n::T(L"管理蓝牙设备")},{bluetoothListId,nagi::i18n::T(L"查看无线与蓝牙设备"),nagi::i18n::T(L"已连接设备的实时电量与状态")},{internalUpId,nagi::i18n::T(L"内屏亮度 +10%"),nagi::i18n::T(L"仅单一活动 WMI 屏幕")},{internalDownId,nagi::i18n::T(L"内屏亮度 -10%"),nagi::i18n::T(L"仅单一活动 WMI 屏幕")},{0,nagi::i18n::T(L"Nagi · 凪  v0.17.0"),nagi::i18n::T(L"安静存在，恰时响应。"),false}}
     });
 }
 static void OpenSettings(HWND hwnd){
@@ -1083,7 +1282,7 @@ static float PointerFraction(HWND hwnd,int x,float left,float rightInset){
 static void SetFromPointer(HWND hwnd, int x) {
     const float scale = GetDpiForWindow(hwnd)/96.f;
     RECT rc{}; GetClientRect(hwnd,&rc);
-    const float left = 76.f, right = rc.right/scale - 66.f;
+    const float left = 56.f, right = rc.right/scale - 16.f;
     if (right > left && hasAudio) {
         const float requested=std::clamp((x/scale-left)/(right-left),0.f,1.f);
         if(std::abs(requested-volume)>.005f && audio.Set(requested))audio.Read(volume,muted);
@@ -1097,13 +1296,25 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         return 0;
     }
     switch (message) {
-    case nagi::media_changed:
+    case nagi::media_changed: {
         music=media.Read();
-        if(draggingSeek && (seekTrack!=TrackKey() || !music.seek || !music.timelineValid))StopDrag(hwnd);
+        const auto key=TrackKey();
+        const bool trackSwitched=!music.title.empty() && key!=lastMusicKey;
+        if(trackSwitched){
+            lastMusicKey=key;
+            trackBannerUntil=GetTickCount64()+2500ULL;
+            SetTimer(hwnd,trackBannerTimer,2500,nullptr);
+        }else if(music.title.empty()){
+            lastMusicKey.clear();
+            trackBannerUntil=0;
+            KillTimer(hwnd,trackBannerTimer);
+        }
+        if(draggingSeek && (seekTrack!=key || !music.seek || !music.timelineValid))StopDrag(hwnd);
         UpdateTrayPanel();
         if (music.title.empty()) expanded=false;
         ShowMusic(hwnd);
         return 0;
+    }
     case nagi::audio_changed:
         if(hotkeys&&!CanTakeOver(hwnd)){DisableHotkeys(hwnd);UpdateTrayPanel();}
         if (showAudioEnabled || (overlay==Overlay::volume)) ShowFlyout(hwnd); return 0;
@@ -1146,8 +1357,11 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         } else if(w==WTS_SESSION_UNLOCK){sessionLocked=false;ShowMusic(hwnd);}
         return 0;
     case nagi::bluetooth_changed:{
-        if(!bluetooth.Active()){bluetoothHints=false;bluetooth.Stop();UpdateSettings();return 0;}
-        auto message=bluetooth.Take();if(!message.empty()&&bluetoothHints)ShowActivity(hwnd,message);
+        if(!bluetooth.Active()){bluetoothHints=false;bluetooth.Stop();UpdateTrayPanel();UpdateSettings();return 0;}
+        while(auto ev=bluetooth.TakeEvent()){
+            if(bluetoothHints)ShowBluetoothEvent(hwnd,*ev);
+        }
+        UpdateTrayPanel();
         return 0;
     }
     case nagi::brightness_result:
@@ -1165,7 +1379,17 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
             const auto* h=reinterpret_cast<const DEV_BROADCAST_HDR*>(l);
             if(h->dbch_devicetype==DBT_DEVTYP_DEVICEINTERFACE && h->dbch_size>=sizeof(DEV_BROADCAST_DEVICEINTERFACE_W)){
                 const auto* d=reinterpret_cast<const DEV_BROADCAST_DEVICEINTERFACE_W*>(h);
-                if(IsEqualGUID(d->dbcc_classguid,usbInterface))ShowActivity(hwnd,w==DBT_DEVICEARRIVAL?nagi::i18n::T(L"USB 设备已连接"):nagi::i18n::T(L"USB 设备已断开"));
+                if(IsEqualGUID(d->dbcc_classguid,usbInterface)){
+                    const bool arrived=w==DBT_DEVICEARRIVAL;
+                    ShowActivity(hwnd,{
+                        nagi::visual::Glyph::usb,
+                        nagi::i18n::T(L"USB 外设"),
+                        nagi::i18n::T(arrived?L"外部设备已接入系统":L"外部设备已安全移除"),
+                        nagi::i18n::T(arrived?L"已连接":L"已断开"),
+                        arrived,
+                        -1
+                    },2000);
+                }
             }
         }
         return TRUE;
@@ -1203,6 +1427,13 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
             if(lyricStart&&now-lyricStart>=160){lyricStart=0;lyricBefore.clear();}
             if(!hoverStart&&!lyricStart)KillTimer(hwnd,interactionTimer);
             InvalidateRect(hwnd,nullptr,FALSE);return 0;
+        }
+        if(w==trackBannerTimer){
+            KillTimer(hwnd,trackBannerTimer);
+            trackBannerUntil=0;
+            SyncLyric(hwnd);
+            InvalidateRect(hwnd,nullptr,FALSE);
+            return 0;
         }
         if(w==resizeTimer){
             if(!resizeStart)return 0;
@@ -1252,11 +1483,11 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         const float scale=GetDpiForWindow(hwnd)/96.f;
         const int x=GET_X_LPARAM(l);const float dx=x/scale,dy=GET_Y_LPARAM(l)/scale;
         RECT rc{};GetClientRect(hwnd,&rc);const float width=rc.right/scale;
-        if(overlay==Overlay::volume && hasAudio && dx>=66 && dx<=width-56 && std::abs(dy-(audioName.empty()?rc.bottom/scale/2:14.f))<=12){
+        if(overlay==Overlay::volume && hasAudio && dx>=50.f && dx<=width-10.f && std::abs(dy-41.f)<=13.f){
             draggingVolume=true;SetCapture(hwnd);SetFromPointer(hwnd,x);return 0;
         }
-        if(MusicVisible()&&expanded&&music.timelineValid&&music.seek&&dy>=90&&dy<=106&&dx>=12&&dx<=width-12){
-            draggingSeek=true;seekTrack=TrackKey();seekFraction=PointerFraction(hwnd,x,12,12);
+        if(MusicVisible()&&expanded&&music.timelineValid&&music.seek&&dy>=98&&dy<=116&&dx>=14&&dx<=width-14){
+            draggingSeek=true;seekTrack=TrackKey();seekFraction=PointerFraction(hwnd,x,14,14);
             SetCapture(hwnd);InvalidateRect(hwnd,nullptr,FALSE);return 0;
         }
         break;
@@ -1265,7 +1496,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         if(!trackingPointer){TRACKMOUSEEVENT t{sizeof(t),TME_LEAVE,hwnd,0};trackingPointer=TrackMouseEvent(&t)!=FALSE;}
         AnimateHover(hwnd,HitPart(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l)));
         if(draggingVolume){if(overlay!=Overlay::volume){StopDrag(hwnd);return 0;}SetFromPointer(hwnd,GET_X_LPARAM(l));return 0;}
-        if(draggingSeek){if(!MusicVisible()||!expanded||seekTrack!=TrackKey()){StopDrag(hwnd);return 0;}seekFraction=PointerFraction(hwnd,GET_X_LPARAM(l),12,12);InvalidateRect(hwnd,nullptr,FALSE);return 0;}
+        if(draggingSeek){if(!MusicVisible()||!expanded||seekTrack!=TrackKey()){StopDrag(hwnd);return 0;}seekFraction=PointerFraction(hwnd,GET_X_LPARAM(l),14,14);InvalidateRect(hwnd,nullptr,FALSE);return 0;}
         break;
     case WM_MOUSELEAVE:trackingPointer=false;pressedPart=0;AnimateHover(hwnd,0);return 0;
     case WM_CAPTURECHANGED:
@@ -1278,7 +1509,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         if(draggingVolume){if(overlay==Overlay::volume){SetFromPointer(hwnd,x);StopDrag(hwnd);ShowFlyout(hwnd);}else StopDrag(hwnd);return 0;}
         if(draggingSeek){
             const bool valid=MusicVisible()&&expanded&&music.timelineValid&&music.seek&&seekTrack==TrackKey();
-            const auto fraction=PointerFraction(hwnd,x,12,12);StopDrag(hwnd);
+            const auto fraction=PointerFraction(hwnd,x,14,14);StopDrag(hwnd);
             if(valid)media.Command(nagi::MediaAction::seek,static_cast<long long>(music.durationMs*fraction));
             InvalidateRect(hwnd,nullptr,FALSE);return 0;
         }
@@ -1290,9 +1521,9 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
             RECT bounds{}; GetClientRect(hwnd,&bounds);
             const float width=bounds.right/scale;
             if (!expanded) { expanded=true; animateResize=true;ShowMusic(hwnd);animateResize=false; }
-            else if (dy<52 && dx>width-44) { expanded=false;animateResize=true;ShowMusic(hwnd);animateResize=false; }
-            else if (dy>=90 && dy<=106 && dx>=12 && dx<=width-12 && width>24 && music.timelineValid && music.seek) {
-                const auto fraction=std::clamp((dx-12)/(width-24),0.f,1.f);
+            else if (dy<56 && dx>width-44) { expanded=false;animateResize=true;ShowMusic(hwnd);animateResize=false; }
+            else if (dy>=98 && dy<=116 && dx>=14 && dx<=width-14 && width>28 && music.timelineValid && music.seek) {
+                const auto fraction=std::clamp((dx-14)/(width-28),0.f,1.f);
                 media.Command(nagi::MediaAction::seek,static_cast<long long>(music.durationMs*fraction));
             }
             else if (clicked>=3 && clicked<=5) {
@@ -1305,7 +1536,7 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         }
         const float scale = GetDpiForWindow(hwnd)/96.f;
         RECT rc{}; GetClientRect(hwnd,&rc);
-        if (x/scale >= 76 && x/scale <= rc.right/scale-66 && std::abs(GET_Y_LPARAM(l)/scale-(audioName.empty()?rc.bottom/scale/2:14.f))<=10) SetFromPointer(hwnd,x);
+        if (x/scale >= 50.f && x/scale <= rc.right/scale-10.f && std::abs(GET_Y_LPARAM(l)/scale-41.f)<=13.f) SetFromPointer(hwnd,x);
         ShowFlyout(hwnd); return 0;
     }
     case WM_RBUTTONUP: Menu(hwnd); return 0;
@@ -1338,16 +1569,19 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (!InitGraphics()) return 1;
-    DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
-    ComPtr<IDWriteInlineObject> ellipsis;
-    if(SUCCEEDED(writeFactory->CreateEllipsisTrimmingSign(textFormat.Get(),ellipsis.GetAddressOf())))textFormat->SetTrimming(&trimming,ellipsis.Get());
     if (std::wcsstr(command,L"--smoke-test")) {
-        nagi::i18n::english.store(true);if(wcscmp(nagi::i18n::T(L"打开设置"),L"Open settings")!=0)return 13;
+        nagi::i18n::english.store(true);
+        if(wcscmp(nagi::i18n::T(L"打开设置"),L"Open settings")!=0)return 13;
+        if(wcscmp(nagi::i18n::T(L"无线与蓝牙设备"),L"Wireless & Bluetooth")!=0)return 15;
+        if(wcscmp(nagi::i18n::T(L"已开启"),L"On")!=0)return 16;
         nagi::i18n::english.store(false);if(wcscmp(nagi::i18n::T(L"打开设置"),L"打开设置")!=0)return 14;
+        if(nagi::visual::GlyphChar(nagi::visual::Glyph::bluetooth)!=L'\xE702')return 17;
         SetOverlay(Overlay::volume);if(!HasOverlay())return 10;
         notificationItem.title=L"test";SetOverlay(Overlay::notification);
         if(notificationItem.title!=L"test")return 11;
-        SetOverlay(Overlay::none);if(HasOverlay()||!notificationItem.title.empty())return 12;
+        activityCard.title=L"bt";SetOverlay(Overlay::activity);
+        if(activityCard.title!=L"bt")return 18;
+        SetOverlay(Overlay::none);if(HasOverlay()||!notificationItem.title.empty()||!activityCard.title.empty())return 12;
         return 0;
     }
     instanceMutex=CreateMutexW(nullptr,FALSE,L"Local\\Nagi.Native.Windows");
@@ -1362,7 +1596,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int) {
     wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));
     if (!RegisterClassW(&wc)) { CoUninitialize(); return 2; }
     HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-        wc.lpszClassName,L"Nagi",WS_POPUP,0,0,260,48,nullptr,nullptr,instance,nullptr);
+        wc.lpszClassName,L"Nagi",WS_POPUP,0,0,300,58,nullptr,nullptr,instance,nullptr);
     if (!hwnd) { CoUninitialize(); return 3; }
     LoadSettings();RefreshVisuals(hwnd);RefreshLyricFormat();
     sessionEvents=WTSRegisterSessionNotification(hwnd,NOTIFY_FOR_THIS_SESSION)!=FALSE;

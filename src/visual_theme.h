@@ -8,8 +8,8 @@
 namespace nagi::visual {
 struct Palette {
     bool light=false,contrast=false,motion=false;
-    COLORREF bg=RGB(38,38,38),fg=RGB(245,245,245),muted=RGB(174,174,174),
-        accent=RGB(153,200,255),track=RGB(85,85,85),tile=RGB(49,49,49),border=RGB(70,70,70);
+    COLORREF bg=RGB(32,32,36),fg=RGB(245,245,248),muted=RGB(164,168,178),
+        accent=RGB(153,200,255),track=RGB(62,64,72),tile=RGB(44,45,52),border=RGB(58,60,68);
 };
 inline Palette palette;
 inline double Luminance(COLORREF color) {
@@ -42,21 +42,82 @@ inline void Refresh() {
         p.tile=p.bg;p.border=p.fg;
     }else{
         if(p.light){
-            p.bg=RGB(249,249,249);p.fg=RGB(30,30,30);p.muted=RGB(96,96,96);
-            p.track=RGB(193,193,193);p.tile=RGB(255,255,255);p.border=RGB(218,218,218);
+            p.bg=RGB(248,249,252);p.fg=RGB(24,25,28);p.muted=RGB(96,100,110);
+            p.track=RGB(212,216,224);p.tile=RGB(255,255,255);p.border=RGB(222,225,232);
         }
         p.accent=ReadAccent(p.light,p.bg,p.light?RGB(0,90,158):RGB(153,200,255));
     }
     palette=p;
 }
+inline bool ApplyCornerPreference(HWND hwnd) {
+    const DWM_WINDOW_CORNER_PREFERENCE corner=DWMWCP_ROUND;
+    return SUCCEEDED(DwmSetWindowAttribute(hwnd,DWMWA_WINDOW_CORNER_PREFERENCE,&corner,sizeof(corner)));
+}
 inline void ApplyWindow(HWND hwnd) {
     BOOL dark=!palette.light&&!palette.contrast;
     DwmSetWindowAttribute(hwnd,DWMWA_USE_IMMERSIVE_DARK_MODE,&dark,sizeof(dark));
-    const DWM_WINDOW_CORNER_PREFERENCE corner=DWMWCP_ROUND;
-    DwmSetWindowAttribute(hwnd,DWMWA_WINDOW_CORNER_PREFERENCE,&corner,sizeof(corner));
+    ApplyCornerPreference(hwnd);
 }
-// Fluent-style vector glyphs; no font or external image dependencies.
-enum class Glyph { music,play,pause,previous,next,up,down,volume,mute,sun,battery,bell,usb,keyboard,headphones,monitor,power,settings,exit };
+enum class Glyph { music,play,pause,previous,next,up,down,volume,mute,sun,battery,bell,usb,keyboard,headphones,monitor,power,settings,exit,bluetooth,mouse,gamepad,lock,check };
+inline constexpr wchar_t GlyphChar(Glyph glyph) {
+    switch(glyph){
+    case Glyph::music: return L'\xEC4F';
+    case Glyph::play: return L'\xE768';
+    case Glyph::pause: return L'\xE769';
+    case Glyph::previous: return L'\xE892';
+    case Glyph::next: return L'\xE893';
+    case Glyph::up: return L'\xE70E';
+    case Glyph::down: return L'\xE70D';
+    case Glyph::volume: return L'\xE767';
+    case Glyph::mute: return L'\xE74F';
+    case Glyph::sun: return L'\xE706';
+    case Glyph::battery: return L'\xE83F';
+    case Glyph::bell: return L'\xEA8F';
+    case Glyph::usb: return L'\xECF0';
+    case Glyph::keyboard: return L'\xE92E';
+    case Glyph::headphones: return L'\xE7F6';
+    case Glyph::monitor: return L'\xE7F4';
+    case Glyph::power: return L'\xE7E8';
+    case Glyph::settings: return L'\xE713';
+    case Glyph::exit: return L'\xE8BB';
+    case Glyph::bluetooth: return L'\xE702';
+    case Glyph::mouse: return L'\xE962';
+    case Glyph::gamepad: return L'\xE7FC';
+    case Glyph::lock: return L'\xE72E';
+    case Glyph::check: return L'\xE73E';
+    }
+    return L'\xE713';
+}
+inline const wchar_t* IconFontFamily() {
+    static const wchar_t* family = []() -> const wchar_t* {
+        HDC screen = GetDC(nullptr);
+        if (!screen) return L"Segoe MDL2 Assets";
+        const wchar_t* candidates[] = {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"};
+        const wchar_t* chosen = L"Segoe MDL2 Assets";
+        for (const wchar_t* name : candidates) {
+            HFONT f = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY, DEFAULT_PITCH, name);
+            if (f) {
+                auto old = SelectObject(screen, f);
+                wchar_t ch = L'\xE768';
+                WORD idx = 0xFFFF;
+                const DWORD n = GetGlyphIndicesW(screen, &ch, 1, &idx, GGI_MARK_NONEXISTING_GLYPHS);
+                SelectObject(screen, old);
+                DeleteObject(f);
+                if (n == 1 && idx != 0xFFFF) { chosen = name; break; }
+            }
+        }
+        ReleaseDC(nullptr, screen);
+        return chosen;
+    }();
+    return family;
+}
+inline HFONT CreateIconFont(int pixelSize) {
+    return CreateFontW(-std::max(8, pixelSize), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH, IconFontFamily());
+}
 template<class Line> void DrawGlyph(Glyph glyph,Line line) {
     auto l=[&](float x,float y,float a,float b){line(x,y,a,b);};
     auto rect=[&](float x,float y,float a,float b){l(x,y,a,y);l(a,y,a,b);l(a,b,x,b);l(x,b,x,y);};
@@ -85,6 +146,11 @@ template<class Line> void DrawGlyph(Glyph glyph,Line line) {
     case Glyph::power:l(12,2,12,12);l(7,5,3,10);l(3,10,3,16);l(3,16,8,21);l(8,21,16,21);l(16,21,21,16);l(21,16,21,10);l(21,10,17,5);break;
     case Glyph::settings:rect(6,6,18,18);rect(10,10,14,14);l(12,2,12,6);l(12,18,12,22);l(2,12,6,12);l(18,12,22,12);break;
     case Glyph::exit:l(10,4,4,4);l(4,4,4,20);l(4,20,10,20);l(9,12,21,12);l(16,7,21,12);l(21,12,16,17);break;
+    case Glyph::bluetooth:l(12,3,12,21);l(12,3,18,8);l(18,8,7,16);l(12,21,18,16);l(18,16,7,8);break;
+    case Glyph::mouse:rect(7,4,17,20);l(12,7,12,11);break;
+    case Glyph::gamepad:rect(3,8,21,17);l(7,11,7,14);l(5.5f,12.5f,8.5f,12.5f);l(16,11,17,11);l(17,13,18,13);break;
+    case Glyph::lock:l(8,11,8,7);l(8,7,12,4);l(12,4,16,7);l(16,7,16,11);rect(5,11,19,20);break;
+    case Glyph::check:l(5,13,10,18);l(10,18,19,7);break;
     }
 }
 }

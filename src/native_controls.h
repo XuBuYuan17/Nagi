@@ -91,12 +91,30 @@ inline void Text(HDC dc,const std::wstring& text,RECT r,HFONT font,COLORREF colo
     DrawTextW(dc,text.c_str(),static_cast<int>(text.size()),&r,flags|DT_NOPREFIX);SelectObject(dc,old);
 }
 inline void Icon(HDC dc,visual::Glyph glyph,int x,int y,int size,COLORREF color){
+    bool drew=false;
+    if(HFONT iconFont=visual::CreateIconFont(size)){
+        auto old=SelectObject(dc,iconFont);
+        wchar_t ch=visual::GlyphChar(glyph);
+        WORD idx=0xFFFF;
+        if(GetGlyphIndicesW(dc,&ch,1,&idx,GGI_MARK_NONEXISTING_GLYPHS)==1 && idx!=0xFFFF){
+            SetBkMode(dc,TRANSPARENT);SetTextColor(dc,color);
+            RECT r{x,y,x+size,y+size};
+            DrawTextW(dc,&ch,1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+            drew=true;
+        }
+        SelectObject(dc,old);DeleteObject(iconFont);
+    }
+    if(drew)return;
     HPEN pen=CreatePen(PS_SOLID,std::max(1,size/12),color);if(!pen)return;
     auto old=SelectObject(dc,pen);
     visual::DrawGlyph(glyph,[&](float a,float b,float c,float d){
         MoveToEx(dc,x+static_cast<int>(std::lround(a*size/24)),y+static_cast<int>(std::lround(b*size/24)),nullptr);
         LineTo(dc,x+static_cast<int>(std::lround(c*size/24)),y+static_cast<int>(std::lround(d*size/24)));
     });SelectObject(dc,old);DeleteObject(pen);
+}
+inline void Badge(HDC dc,RECT r,const std::wstring& text,HFONT font,COLORREF bg,COLORREF fg,int radius){
+    Round(dc,r,bg,bg,radius);
+    Text(dc,text,r,font,fg,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_END_ELLIPSIS);
 }
 inline void Toggle(HDC dc,RECT r,bool on,int dpi,float phase){
     const auto& p=visual::palette;
