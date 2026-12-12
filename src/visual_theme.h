@@ -102,11 +102,11 @@ inline const wchar_t* UIFontFamily() {
             HFONT font=CreateFontIndirectW(&lf);
             if(!font)continue;
             auto old=SelectObject(dc,font);
-            wchar_t sample[]=L"Ag中";
-            WORD glyphs[3]{};
-            const DWORD count=GetGlyphIndicesW(dc,sample,3,glyphs,GGI_MARK_NONEXISTING_GLYPHS);
+            wchar_t sample[]=L"Ag";
+            WORD glyphs[2]{};
+            const DWORD count=GetGlyphIndicesW(dc,sample,2,glyphs,GGI_MARK_NONEXISTING_GLYPHS);
             SelectObject(dc,old);DeleteObject(font);
-            if(count==3 && glyphs[0]!=0xFFFF && glyphs[1]!=0xFFFF)return name;
+            if(count==2 && glyphs[0]!=0xFFFF && glyphs[1]!=0xFFFF)return name;
         }
         ReleaseDC(nullptr,dc);
         return L"Segoe UI";
